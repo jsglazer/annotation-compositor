@@ -2,7 +2,7 @@
  * Optional integration with the "Enhanced Notes" plugin's local color-label
  * endpoint (`/enhanced-notes/color-labels`, served on Zotero's own HTTP
  * server — the same server Better BibTeX registers `/better-bibtex/...` on,
- * default port 23119). Enhanced Notes is a separate, optional plugin: every
+ * on the port in Zotero's `httpServer.port` pref, 23119 by default). Enhanced Notes is a separate, optional plugin: every
  * call here is guarded and falls back to an empty map (never throws) when
  * it isn't installed, hasn't registered the endpoint, or the request fails
  * for any reason.
@@ -13,7 +13,14 @@
  * meant to short-circuit calls to real remote hosts but wrongly blocks a
  * same-machine loopback call too.
  */
-const ENDPOINT = "http://127.0.0.1:23119/enhanced-notes/color-labels";
+import { getHttpServerPort } from "../modules/prefs.js";
+
+const ENDPOINT_PATH = "/enhanced-notes/color-labels";
+
+/** The endpoint on whatever port Zotero's HTTP server is configured to use. */
+export function colorLabelsEndpoint(port: number = getHttpServerPort()): string {
+  return `http://127.0.0.1:${port}${ENDPOINT_PATH}`;
+}
 const CACHE_TTL_MS = 15_000;
 const REQUEST_TIMEOUT_MS = 1_500;
 
@@ -43,7 +50,7 @@ async function fetchLabels(): Promise<Record<string, string>> {
       timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     }
     const response = await fetch(
-      ENDPOINT,
+      colorLabelsEndpoint(),
       controller === null ? {} : { signal: controller.signal },
     );
     if (!response.ok) {

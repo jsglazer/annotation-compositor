@@ -10,10 +10,10 @@
 import { groupPaths } from "../core/path.js";
 import { newAnnotationDiff } from "../core/rules.js";
 import type { TagDiffEntry } from "../core/types.js";
-import { toRecord } from "../adapters/annotations.js";
+import { itemScopeKey } from "../adapters/itemScope.js";
 import type { StickyGroupRegistry } from "../adapters/reader.js";
 import type { GroupService } from "./groupService.js";
-import { getItemColorRules, getLibraryColorRules, getTagPrefix } from "./prefs.js";
+import { getItemColorRules, getLibraryColorRules } from "./prefs.js";
 
 /** The top-level item an annotation belongs to, or `null`. */
 function topLevelItem(annotation: Zotero.Item): Zotero.Item | null {
@@ -36,48 +36,51 @@ export async function assignNewAnnotations(
   if (annotations.length === 0) {
     return;
   }
-  const prefix = getTagPrefix();
   const libraryRules = getLibraryColorRules();
 
   // Group by parent item so each item gets exactly one transaction.
-  const byParent = new Map<string, { item: Zotero.Item; annotations: Zotero.Item[] }>();
+  const byParent = new Map<string, { item: Zotero.Item; keys: Set<string> }>();
   for (const annotation of annotations) {
     const parent = topLevelItem(annotation);
     if (parent === null) {
       continue;
     }
-    const bucket = byParent.get(parent.key);
+    const scoped = itemScopeKey(parent);
+    const bucket = byParent.get(scoped);
     if (bucket === undefined) {
-      byParent.set(parent.key, { item: parent, annotations: [annotation] });
+      byParent.set(scoped, { item: parent, keys: new Set([annotation.key]) });
     } else {
-      bucket.annotations.push(annotation);
+      bucket.keys.add(annotation.key);
     }
   }
 
-  for (const { item, annotations: created } of byParent.values()) {
-    const itemRules = getItemColorRules(item.key);
+  for (const [scoped, { item, keys }] of byParent) {
+    const itemRules = getItemColorRules(scoped, item.key);
     // The pin belongs to this item, so it can only ever file this item's own
     // new annotations — never annotations that happen to be created while some
-    // other pinned item is on screen.
-    const stickyPath = sticky.get(item.key);
-    const diff: TagDiffEntry[] = [];
-    for (const annotation of created) {
-      const record = toRecord(annotation);
-      const entry = newAnnotationDiff(record.id, prefix, {
-        color: record.color,
-        existingPaths: groupPaths(record.tags, prefix),
-        libraryRules,
-        itemRules,
-        stickyPath,
-      });
-      if (entry !== null) {
-        diff.push(entry);
+    // other pinned item is on screen. Read when the item's turn comes, so a
+    // rename queued ahead of this has already moved the pin.
+    await service.mutate(item, "pre-auto-assign", (records, prefix) => {
+      const stickyPath = sticky.get(scoped);
+      const diff: TagDiffEntry[] = [];
+      // The records are loaded inside the item's turn: an operation that ran
+      // first (a rename, a move) is already reflected in them.
+      for (const record of records) {
+        if (!keys.has(record.id)) {
+          continue;
+        }
+        const entry = newAnnotationDiff(record.id, prefix, {
+          color: record.color,
+          existingPaths: groupPaths(record.tags, prefix),
+          libraryRules,
+          itemRules,
+          stickyPath,
+        });
+        if (entry !== null) {
+          diff.push(entry);
+        }
       }
-    }
-    if (diff.length === 0) {
-      continue;
-    }
-    const set = service.load(item);
-    await service.write(item, set, diff, prefix, "pre-auto-assign");
+      return { ok: true, diff };
+    });
   }
 }

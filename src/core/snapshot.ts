@@ -15,6 +15,26 @@ export const SNAPSHOT_VERSION = 1;
 /** Rolling snapshots kept per item, plus the pre-mutation snapshot. */
 export const SNAPSHOT_RETENTION = 20;
 
+/**
+ * Snapshots taken before an automatic filing (colour rule / sticky folder) are
+ * kept to their own, smaller budget. Sharing the main one let ~20 new
+ * highlights evict every snapshot taken before a real mistake.
+ */
+export const AUTO_SNAPSHOT_RETENTION = 10;
+
+/** File-name suffix (before `.json`) marking an automatic-filing snapshot. */
+export const AUTO_SNAPSHOT_SUFFIX = "-auto";
+
+/** The snapshot reasons that count against the automatic budget. */
+export function isAutoReason(reason: string): boolean {
+  return reason === "pre-auto-assign";
+}
+
+/** Whether a snapshot file name belongs to the automatic budget. */
+export function isAutoSnapshotName(fileName: string): boolean {
+  return fileName.replace(/\.json$/, "").endsWith(AUTO_SNAPSHOT_SUFFIX);
+}
+
 export interface SnapshotEntry {
   readonly id: string;
   /** Group tags only — foreign tags are never captured or restored. */
@@ -156,10 +176,16 @@ export interface RecoveryPlan {
  * Compute the diff that restores `snapshot` over the current state — including
  * the total-loss case, where every group tag was wiped and the plan is pure
  * additions. Annotations created after the snapshot are reported, not modified.
+ *
+ * `currentPrefix` is the tag prefix in force now. The snapshot's group tags are
+ * parsed with the prefix they were written under and re-formatted with the
+ * current one, and the current state is read with the current one, so a
+ * snapshot taken before a prefix change restores folders the panel can see.
  */
 export function buildRecoveryPlan(
   snapshot: Snapshot,
   annotations: readonly AnnotationRecord[],
+  currentPrefix: string = snapshot.prefix,
 ): RecoveryPlan {
   const byId = new Map(annotations.map((annotation) => [annotation.id, annotation]));
   const diff: TagDiffEntry[] = [];
@@ -174,14 +200,14 @@ export function buildRecoveryPlan(
       continue;
     }
     const current = new Set(
-      annotation.tags.filter((tag) => parseTag(tag, snapshot.prefix) !== null),
+      annotation.tags.filter((tag) => parseTag(tag, currentPrefix) !== null),
     );
     // Re-format through the path grammar so a snapshot written under a
     // different (migrated) prefix still restores under the current one.
     const desired = new Set(
-      entry.tags.map((tag) => {
+      entry.tags.flatMap((tag) => {
         const parsed = parseTag(tag, snapshot.prefix);
-        return parsed === null ? tag : formatTag(snapshot.prefix, parsed);
+        return parsed === null ? [] : [formatTag(currentPrefix, parsed)];
       }),
     );
     const add = [...desired].filter((tag) => !current.has(tag)).sort();
@@ -213,12 +239,22 @@ export function buildRecoveryPlan(
  * Which snapshot filenames to delete so at most `limit` remain. Names are
  * sorted lexicographically, which is chronological because the file name
  * starts with a zero-padded ISO timestamp.
+ *
+ * Automatic-filing snapshots (see {@link isAutoSnapshotName}) are budgeted
+ * separately under `autoLimit`, so a burst of auto-filed highlights can never
+ * push out the snapshots taken before a user's own rename/move/delete.
  */
 export function retentionDeletions(
   fileNames: readonly string[],
   limit: number = SNAPSHOT_RETENTION,
+  autoLimit: number = AUTO_SNAPSHOT_RETENTION,
 ): string[] {
-  const sorted = [...fileNames].sort();
-  const excess = sorted.length - Math.max(0, limit);
-  return excess <= 0 ? [] : sorted.slice(0, excess);
+  const oldest = (names: string[], keep: number): string[] => {
+    const sorted = [...names].sort();
+    const excess = sorted.length - Math.max(0, keep);
+    return excess <= 0 ? [] : sorted.slice(0, excess);
+  };
+  const auto = fileNames.filter((name) => isAutoSnapshotName(name));
+  const manual = fileNames.filter((name) => !isAutoSnapshotName(name));
+  return [...oldest(manual, limit), ...oldest(auto, autoLimit)].sort();
 }

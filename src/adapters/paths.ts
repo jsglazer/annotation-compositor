@@ -8,16 +8,20 @@
  * are exports to a path the user chose in the file picker.
  */
 
+import { scopeSegment } from "../core/itemScope.js";
+
 export const PLUGIN_DIR_NAME = "annotation-compositor";
 export const SNAPSHOT_DIR_NAME = "snapshots";
 
 export interface PathProvider {
   /** Root of everything the plugin owns on disk. */
   pluginDir(): string;
-  /** Directory holding snapshots for one item. */
-  snapshotDir(itemKey: string): string;
+  /** Directory holding snapshots for one item, by library-qualified key. */
+  snapshotDir(scopedKey: string): string;
   /** Absolute path of one snapshot file. */
-  snapshotFile(itemKey: string, stamp: string): string;
+  snapshotFile(scopedKey: string, stamp: string): string;
+  /** Pre-1.0.16 directory, keyed by the bare item key (migrated on first use). */
+  legacySnapshotDir(bareKey: string): string;
 }
 
 /** Keep a key safe to use as a directory name (Zotero keys are already [A-Z0-9]). */
@@ -36,15 +40,23 @@ export const dataDirectoryPathProvider: PathProvider = {
   pluginDir(): string {
     return PathUtils.join(Zotero.DataDirectory.dir, PLUGIN_DIR_NAME);
   },
-  snapshotDir(itemKey: string): string {
+  snapshotDir(scopedKey: string): string {
     return PathUtils.join(
       Zotero.DataDirectory.dir,
       PLUGIN_DIR_NAME,
       SNAPSHOT_DIR_NAME,
-      safeSegment(itemKey),
+      safeSegment(scopeSegment(scopedKey)),
     );
   },
-  snapshotFile(itemKey: string, stamp: string): string {
-    return PathUtils.join(this.snapshotDir(itemKey), `${safeSegment(stamp)}.json`);
+  snapshotFile(scopedKey: string, stamp: string): string {
+    return PathUtils.join(this.snapshotDir(scopedKey), `${safeSegment(stamp)}.json`);
+  },
+  legacySnapshotDir(bareKey: string): string {
+    return PathUtils.join(
+      Zotero.DataDirectory.dir,
+      PLUGIN_DIR_NAME,
+      SNAPSHOT_DIR_NAME,
+      safeSegment(bareKey),
+    );
   },
 };

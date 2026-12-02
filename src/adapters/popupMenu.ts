@@ -8,6 +8,8 @@ export interface PopupMenuItem {
   readonly label: string;
   readonly disabled?: boolean;
   readonly onCommand?: () => void;
+  /** A divider line instead of an item; `label` is ignored. */
+  readonly separator?: boolean;
 }
 
 export function openPopupMenu(
@@ -20,6 +22,10 @@ export function openPopupMenu(
   }
   const popup = doc.createXULElement("menupopup") as unknown as XULPopupElement;
   for (const item of items) {
+    if (item.separator === true) {
+      popup.append(doc.createXULElement("menuseparator"));
+      continue;
+    }
     const menuitem = doc.createXULElement("menuitem");
     menuitem.setAttribute("label", item.label);
     if (item.disabled === true) {

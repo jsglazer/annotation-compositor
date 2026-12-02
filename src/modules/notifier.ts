@@ -11,6 +11,7 @@
 import type { NotifierLoopGuard } from "../core/guard.js";
 import { newAnnotationDiff } from "../core/rules.js";
 import { NOTIFIER_MARKER } from "../adapters/tagWriter.js";
+import { reportFailure } from "./safeRun.js";
 
 export const RERENDER_DEBOUNCE_MS = 150;
 
@@ -37,8 +38,14 @@ export class NotifierService {
     }
     this.observerID = Zotero.Notifier.registerObserver(
       {
+        // Zotero does not await observers, so a rejection here would surface
+        // only as an unhandled rejection. Catch it, log it, and still refresh:
+        // the panel must not keep showing pre-failure state.
         notify: (event, type, ids, extraData) =>
-          this.handle(String(event), String(type), ids, extraData),
+          this.handle(String(event), String(type), ids, extraData).catch((error) => {
+            reportFailure("Automatic filing", error);
+            this.scheduleRefresh();
+          }),
       },
       ["item"],
       "annotation-compositor",
@@ -57,7 +64,8 @@ export class NotifierService {
     this.guard.reset();
   }
 
-  private async handle(
+  /** Process one notifier event. Rejects only if auto-filing failed. */
+  async handle(
     event: string,
     type: string,
     ids: readonly (string | number)[],
@@ -66,8 +74,17 @@ export class NotifierService {
     if (type !== "item") {
       return;
     }
-    const items = Zotero.Items.get(ids.map((id) => Number(id))).filter((item) =>
-      item.isAnnotation(),
+    // A deleted annotation can no longer be looked up, so it cannot be told
+    // apart from any other item: just repaint (debounced, so it is cheap).
+    if (event === "delete" || event === "trash") {
+      this.scheduleRefresh();
+      return;
+    }
+    const items = (
+      Zotero.Items.get(ids.map((id) => Number(id))) as (Zotero.Item | false | undefined)[]
+    ).filter(
+      (item): item is Zotero.Item =>
+        item !== false && item !== undefined && item.isAnnotation(),
     );
     if (items.length === 0) {
       return;

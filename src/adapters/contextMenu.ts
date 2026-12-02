@@ -10,6 +10,7 @@
 import { buildMenuModel, flattenEntries, FLAT_SEPARATOR } from "../core/menuModel.js";
 import type { MenuEntry } from "../core/menuModel.js";
 import type { FolderPath } from "../core/types.js";
+import { safeRun } from "../modules/safeRun.js";
 import { promptText, select } from "./dialogs.js";
 
 type AppendMenu = _ZoteroTypes.Reader.ReaderAppendType["appendMenu"];
@@ -22,13 +23,34 @@ interface NestedMenuItem {
   menu?: NestedMenuItem[];
 }
 
+/**
+ * The annotations a reader menu acts on, and the library they live in. Keys
+ * are unique only within a library, so they mean nothing without it: resolving
+ * them in My Library left the menu empty and inert for group-library PDFs.
+ */
+export interface ReaderMenuTarget {
+  /** The library of the reader's attachment; null when it could not be read. */
+  readonly libraryID: number | null;
+  readonly keys: readonly string[];
+}
+
 export interface ReaderMenuHost {
   /** Folder paths that currently exist for the annotations being assigned. */
-  pathsFor(annotationKeys: readonly string[]): FolderPath[];
+  pathsFor(target: ReaderMenuTarget): FolderPath[];
   /** Recently used folder keys, most recent first. */
-  recentsFor(annotationKeys: readonly string[]): string[];
+  recentsFor(target: ReaderMenuTarget): string[];
   /** Assign the annotations to a folder path. */
-  assign(annotationKeys: readonly string[], path: FolderPath): Promise<void>;
+  assign(target: ReaderMenuTarget, path: FolderPath): Promise<void>;
+}
+
+/** The library of the attachment open in `reader`, or null. */
+export function readerLibraryID(reader: unknown): number | null {
+  const itemID = (reader as { itemID?: unknown } | null | undefined)?.itemID;
+  if (typeof itemID !== "number") {
+    return null;
+  }
+  const attachment = Zotero.Items.get(itemID) as Zotero.Item | false | undefined;
+  return attachment ? attachment.libraryID : null;
 }
 
 export class ReaderMenuAdapter {
@@ -48,7 +70,10 @@ export class ReaderMenuAdapter {
       if (ids.length === 0) {
         return;
       }
-      this.appendMenu(event.append, ids);
+      this.appendMenu(event.append, {
+        libraryID: readerLibraryID((event as { reader?: unknown }).reader),
+        keys: ids,
+      });
     };
     Zotero.Reader.registerEventListener(
       "createAnnotationContextMenu",
@@ -69,7 +94,12 @@ export class ReaderMenuAdapter {
     this.nestedSupported = null;
   }
 
-  private appendMenu(append: AppendMenu, ids: readonly string[]): void {
+  /** Assign, with any failure logged and shown instead of left unhandled. */
+  private assign(ids: ReaderMenuTarget, path: FolderPath): void {
+    void safeRun(() => this.host.assign(ids, path), { what: "Add to group" });
+  }
+
+  private appendMenu(append: AppendMenu, ids: ReaderMenuTarget): void {
     const model = buildMenuModel(this.host.pathsFor(ids), {
       nestedSupported: this.nestedSupported !== false,
       recentKeys: this.host.recentsFor(ids),
@@ -92,7 +122,7 @@ export class ReaderMenuAdapter {
 
   private appendNested(
     append: AppendMenu,
-    ids: readonly string[],
+    ids: ReaderMenuTarget,
     entries: readonly MenuEntry[],
   ): void {
     const nested = append as unknown as (item: NestedMenuItem) => void;
@@ -102,12 +132,12 @@ export class ReaderMenuAdapter {
     });
   }
 
-  private toNested(ids: readonly string[], entry: MenuEntry): NestedMenuItem {
+  private toNested(ids: ReaderMenuTarget, entry: MenuEntry): NestedMenuItem {
     switch (entry.kind) {
       case "folder":
         return {
           label: entry.label,
-          onCommand: () => void this.host.assign(ids, entry.path),
+          onCommand: () => this.assign(ids, entry.path),
         };
       case "submenu":
         return {
@@ -126,14 +156,14 @@ export class ReaderMenuAdapter {
 
   private appendFlat(
     append: AppendMenu,
-    ids: readonly string[],
+    ids: ReaderMenuTarget,
     entries: readonly MenuEntry[],
   ): void {
     for (const entry of entries) {
       if (entry.kind === "folder") {
         append({
           label: `Add to group: ${entry.label}`,
-          onCommand: () => void this.host.assign(ids, entry.path),
+          onCommand: () => this.assign(ids, entry.path),
         });
       } else if (entry.kind === "more") {
         append({ label: "Add to group: More…", onCommand: () => this.openPicker(ids) });
@@ -147,20 +177,20 @@ export class ReaderMenuAdapter {
   }
 
   /** Modal folder picker, used above the folder threshold and by the fallback. */
-  private openPicker(ids: readonly string[]): void {
+  private openPicker(ids: ReaderMenuTarget): void {
     const paths = this.host.pathsFor(ids);
     const labels = paths.map((path) => path.join(FLAT_SEPARATOR));
     const index = select("Add to group", "Choose a folder:", labels);
     if (index !== null && paths[index] !== undefined) {
-      void this.host.assign(ids, paths[index]);
+      this.assign(ids, paths[index]);
     }
   }
 
-  private createAndAssign(ids: readonly string[]): void {
+  private createAndAssign(ids: ReaderMenuTarget): void {
     const name = promptText("New folder", "Folder name:", "");
     if (name === null || name.trim().length === 0) {
       return;
     }
-    void this.host.assign(ids, [name.trim()]);
+    this.assign(ids, [name.trim()]);
   }
 }

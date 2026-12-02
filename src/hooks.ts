@@ -6,8 +6,10 @@ import { keyToPath } from "./core/path.js";
 import type { FolderPath } from "./core/types.js";
 import { assignAnnotations } from "./core/rewrite.js";
 import { ReaderMenuAdapter } from "./adapters/contextMenu.js";
+import type { ReaderMenuTarget } from "./adapters/contextMenu.js";
 import { alert } from "./adapters/dialogs.js";
 import { getAnnotationItems } from "./adapters/annotations.js";
+import { resolveLegacyItemKey } from "./adapters/itemScope.js";
 import Addon from "./addon.js";
 import { assignNewAnnotations } from "./modules/autoAssign.js";
 import { NotifierService } from "./modules/notifier.js";
@@ -18,20 +20,28 @@ import {
   getPersistedStickyGroups,
   getPinGroupsPanel,
   getWarningAcknowledged,
+  migrateItemColorRules,
+  migratePersistedStickyGroups,
   setPersistedStickyGroups,
   setWarningAcknowledged,
 } from "./modules/prefs.js";
 import { SettingsSync } from "./modules/settingsSync.js";
+import { reportFailure } from "./modules/safeRun.js";
 
 let addon: Addon | null = null;
 let settingsSync: SettingsSync | null = null;
 /** Pref-observer handles, so the observers are removed again on shutdown. */
 let prefObservers: symbol[] = [];
 
-/** The item the reader context menu is acting on, resolved from an annotation. */
-function itemForAnnotations(keys: readonly string[]): Zotero.Item | null {
-  const libraryID = Zotero.Libraries.userLibraryID;
-  for (const annotation of getAnnotationItems(libraryID, keys).values()) {
+/**
+ * The item the reader context menu is acting on, resolved from an annotation
+ * in the READER's library — a group-library PDF's annotation keys mean
+ * nothing in My Library. Falls back to My Library only when the reader's
+ * library could not be determined.
+ */
+function itemForAnnotations(target: ReaderMenuTarget): Zotero.Item | null {
+  const libraryID = target.libraryID ?? Zotero.Libraries.userLibraryID;
+  for (const annotation of getAnnotationItems(libraryID, target.keys).values()) {
     const attachment = annotation.parentItem;
     if (attachment !== undefined) {
       return attachment.parentItem ?? attachment;
@@ -49,23 +59,28 @@ function buildAddon(): Addon {
     });
 
     const readerMenu = new ReaderMenuAdapter({
-      pathsFor: (keys): FolderPath[] => {
-        const item = itemForAnnotations(keys);
+      pathsFor: (target): FolderPath[] => {
+        const item = itemForAnnotations(target);
         // The panel's listing, not the raw tag listing: it also carries the
         // folders created in this session that hold nothing yet.
         return item === null ? [] : panel.pathsFor(item);
       },
-      recentsFor: (keys): string[] => {
-        const item = itemForAnnotations(keys);
+      recentsFor: (target): string[] => {
+        const item = itemForAnnotations(target);
         return item === null ? [] : panel.recentsFor(item);
       },
-      assign: async (keys, path): Promise<void> => {
-        const item = itemForAnnotations(keys);
+      assign: async (target, path): Promise<void> => {
+        const item = itemForAnnotations(target);
         if (item === null) {
+          // Used to return silently, so the menu looked like it had worked.
+          alert(
+            "Annotation Compositor",
+            "Could not find the item these annotations belong to, so nothing was added to the group.",
+          );
           return;
         }
         const outcome = await self.service.mutate(item, "pre-assign", (records, prefix) =>
-          assignAnnotations(records, prefix, keys, path, { mode: "add" }),
+          assignAnnotations(records, prefix, target.keys, path, { mode: "add" }),
         );
         if (!outcome.ok) {
           alert("Annotation Compositor", outcome.error ?? "Assignment failed.");
@@ -133,6 +148,15 @@ export async function onStartup(rootURI: string): Promise<void> {
   await settingsSync.start();
   registerPrefObservers(settingsSync);
 
+  // Per-item state is keyed `${libraryID}/${key}` since 1.0.16; re-key what
+  // earlier versions stored under the bare item key. Best-effort.
+  try {
+    migratePersistedStickyGroups(resolveLegacyItemKey);
+    migrateItemColorRules(resolveLegacyItemKey);
+  } catch (error) {
+    reportFailure("Migrating per-item settings", error, false);
+  }
+
   // adopt(), not set(): loading the stored map must not immediately write it
   // back out again.
   addon.sticky.adopt(getPersistedStickyGroups());
@@ -154,12 +178,16 @@ export async function onStartup(rootURI: string): Promise<void> {
   }
 
   // Unregistered automatically by Zotero when the plugin shuts down.
-  void Zotero.PreferencePanes.register({
-    pluginID: "annotation-compositor@jsglazer.com",
-    src: rootURI + "chrome/content/preferences.xhtml",
-    label: "Annotation Compositor",
-    image: "chrome://annotationcompositor/content/icons/icon-20.svg",
-  });
+  Promise.resolve(
+    Zotero.PreferencePanes.register({
+      pluginID: "annotation-compositor@jsglazer.com",
+      src: rootURI + "chrome/content/preferences.xhtml",
+      label: "Annotation Compositor",
+      image: "chrome://annotationcompositor/content/icons/icon-20.svg",
+    }),
+  ).catch((error: unknown) =>
+    reportFailure("Registering the settings pane", error, false),
+  );
 
   if (!getWarningAcknowledged()) {
     alert(
@@ -250,7 +278,12 @@ export async function onRestoreFromPrefs(): Promise<void> {
     );
     return;
   }
-  if (await addon.restores.run(item)) {
+  try {
+    if (await addon.restores.run(item)) {
+      addon.panel.refresh();
+    }
+  } catch (error) {
+    reportFailure("Restore grouping", error);
     addon.panel.refresh();
   }
 }

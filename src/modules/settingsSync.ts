@@ -19,7 +19,16 @@ import {
   samePrefs,
 } from "../core/settingsNote.js";
 import type { SyncPayload } from "../core/settingsNote.js";
-import { applySyncedPrefs, collectSyncedPrefs, getSyncSettings } from "./prefs.js";
+import {
+  applySyncedPrefs,
+  collectSyncedPrefs,
+  getSyncPendingSince,
+  getSyncSettings,
+  setSyncPendingSince,
+} from "./prefs.js";
+
+/** The quit notification: the last moment a pending push can still start. */
+export const QUIT_TOPIC = "quit-application-requested";
 
 /**
  * The synced-settings key used by 1.0.8 and earlier. The server rejects it, so
@@ -127,6 +136,8 @@ export class SettingsSync {
   private queue: Promise<unknown> = Promise.resolve();
   /** `updated` of the payload this session last produced or adopted. */
   private lastSeen = 0;
+  /** Observer for {@link QUIT_TOPIC}, while registered. */
+  private quitObserver: { observe: () => void } | null = null;
 
   constructor(private readonly debounceMs: number = 2000) {}
 
@@ -146,7 +157,49 @@ export class SettingsSync {
     } catch {
       // Without the observer, a note synced mid-session is adopted next startup.
     }
+    this.registerQuitObserver();
     this.seedTimer = setTimeout(() => this.seed(), SEED_DELAY_MS);
+  }
+
+  /**
+   * Flush a pending push when the user quits. `bootstrap.js` returns early on
+   * APP_SHUTDOWN, so {@link unregister} never runs at quit; this is the hook
+   * that does. The persisted pending marker covers a push that still does not
+   * finish before the process exits (see {@link pull}).
+   */
+  private registerQuitObserver(): void {
+    try {
+      const observer = { observe: () => this.flush() };
+      Services.obs.addObserver(observer as unknown as nsIObserver, QUIT_TOPIC);
+      this.quitObserver = observer;
+    } catch {
+      // No observer service: the pending marker alone protects the edit.
+    }
+  }
+
+  private unregisterQuitObserver(): void {
+    if (this.quitObserver === null) {
+      return;
+    }
+    try {
+      Services.obs.removeObserver(
+        this.quitObserver as unknown as nsIObserver,
+        QUIT_TOPIC,
+      );
+    } catch {
+      // Already gone.
+    }
+    this.quitObserver = null;
+  }
+
+  /** Start any debounced push now. Returns the push, or null if none was pending. */
+  flush(): Promise<boolean> | null {
+    if (this.pushTimer === null) {
+      return null;
+    }
+    clearTimeout(this.pushTimer);
+    this.pushTimer = null;
+    return this.push();
   }
 
   /** Run one note operation after any in flight. */
@@ -160,6 +213,11 @@ export class SettingsSync {
    * Adopt the note's settings if they are newer than this session's. Returns
    * the number of prefs changed locally; 0 covers "nothing to do", "sync
    * disabled" and "failed".
+   *
+   * A local edit that never reached the note (Zotero quit inside the push
+   * debounce) is recorded in the `syncPendingSince` pref. If that edit is
+   * newer than the note, the note is NOT adopted — that would silently revert
+   * the edit — and the local settings are pushed instead.
    */
   pull(): Promise<number> {
     return this.enqueue(async () => {
@@ -173,7 +231,15 @@ export class SettingsSync {
         if (!payload || payload.updated <= this.lastSeen) {
           return 0;
         }
+        const pendingSince = getSyncPendingSince();
+        if (pendingSince > payload.updated) {
+          this.lastSeen = payload.updated;
+          void this.push();
+          return 0;
+        }
         this.lastSeen = payload.updated;
+        // The note is newer than any unpushed local edit: it wins.
+        setSyncPendingSince(0);
         return applySyncedPrefs(payload.prefs);
       } catch {
         return 0;
@@ -195,6 +261,7 @@ export class SettingsSync {
         const note = await newestNote();
         const prefs = collectSyncedPrefs();
         if (note?.payload && samePrefs(note.payload.prefs, prefs)) {
+          setSyncPendingSince(0);
           return false;
         }
         const payload: SyncPayload = {
@@ -211,6 +278,7 @@ export class SettingsSync {
         item.setNote(encodeSettingsNote(payload));
         this.lastSeen = payload.updated;
         await item.saveTx();
+        setSyncPendingSince(0);
         return true;
       } catch {
         return false;
@@ -218,8 +286,19 @@ export class SettingsSync {
     });
   }
 
-  /** Coalesce a burst of preference edits into a single push. */
+  /**
+   * Coalesce a burst of preference edits into a single push. The edit is
+   * marked pending in a local pref straight away, so it survives a quit
+   * before the push runs.
+   */
   schedulePush(): void {
+    if (getSyncSettings()) {
+      try {
+        setSyncPendingSince(Date.now());
+      } catch {
+        // The marker is a safety net; the push itself still runs.
+      }
+    }
     if (this.pushTimer !== null) {
       clearTimeout(this.pushTimer);
     }
@@ -290,11 +369,8 @@ export class SettingsSync {
       Zotero.Notifier.unregisterObserver(this.observerID);
       this.observerID = null;
     }
-    if (this.pushTimer !== null) {
-      clearTimeout(this.pushTimer);
-      this.pushTimer = null;
-      void this.push();
-    }
+    this.unregisterQuitObserver();
+    void this.flush();
     this.lastSeen = 0;
   }
 }

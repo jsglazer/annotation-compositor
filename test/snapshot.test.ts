@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  AUTO_SNAPSHOT_RETENTION,
+  AUTO_SNAPSHOT_SUFFIX,
   SNAPSHOT_RETENTION,
+  isAutoReason,
+  isAutoSnapshotName,
   SnapshotError,
   buildRecoveryPlan,
   createSnapshot,
@@ -114,5 +118,74 @@ describe("snapshot serializer", () => {
     const snapshot = createSnapshot(annotations, PREFIX, meta);
     buildRecoveryPlan(snapshot, annotations);
     expect(JSON.stringify(annotations)).toBe(before);
+  });
+});
+
+describe("recovery after a tag-prefix change (audit Reliability #5)", () => {
+  it("restores under the CURRENT prefix and reads current tags with it", () => {
+    const snapshot = createSnapshot(
+      [annotation("a1", ["grp/Methods", "grp/Methods/Sampling"])],
+      "grp",
+      meta,
+    );
+    // The prefix was switched to "fld" and the annotation now carries a
+    // current-prefix tag the snapshot never had.
+    const plan = buildRecoveryPlan(snapshot, [annotation("a1", ["fld/Other"])], "fld");
+    expect(plan.diff).toEqual([
+      {
+        itemId: "a1",
+        add: ["fld/Methods", "fld/Methods/Sampling"],
+        remove: ["fld/Other"],
+      },
+    ]);
+  });
+
+  it("never re-adds old-prefix tags the panel can no longer see", () => {
+    const snapshot = createSnapshot([annotation("a1", ["grp/Methods"])], "grp", meta);
+    const plan = buildRecoveryPlan(snapshot, [annotation("a1", [])], "fld");
+    expect(plan.diff[0].add).toEqual(["fld/Methods"]);
+    expect(plan.diff[0].add.some((tag) => tag.startsWith("grp/"))).toBe(false);
+  });
+
+  it("defaults to the snapshot's own prefix", () => {
+    const snapshot = createSnapshot([annotation("a1", ["grp/Methods"])], "grp", meta);
+    expect(buildRecoveryPlan(snapshot, [annotation("a1", [])]).diff[0].add).toEqual([
+      "grp/Methods",
+    ]);
+  });
+});
+
+describe("separate retention for automatic-filing snapshots (audit Reliability #4)", () => {
+  const stamp = (n: number): string =>
+    `2026-09-07T12-00-${String(n).padStart(2, "0")}-000Z`;
+
+  it("recognises automatic snapshots by name", () => {
+    expect(isAutoSnapshotName(`${stamp(1)}${AUTO_SNAPSHOT_SUFFIX}.json`)).toBe(true);
+    expect(isAutoSnapshotName(`${stamp(1)}.json`)).toBe(false);
+    expect(isAutoReason("pre-auto-assign")).toBe(true);
+    expect(isAutoReason("pre-rename")).toBe(false);
+  });
+
+  it("a burst of auto-filing never evicts the snapshot before a real mistake", () => {
+    const beforeMistake = `${stamp(0)}.json`;
+    const auto = Array.from(
+      { length: 40 },
+      (_, i) => `${stamp(i + 1)}${AUTO_SNAPSHOT_SUFFIX}.json`,
+    );
+    const doomed = retentionDeletions([beforeMistake, ...auto], 20, 10);
+    expect(doomed).not.toContain(beforeMistake);
+    expect(doomed).toHaveLength(30); // only the 30 oldest auto snapshots
+    expect(doomed).toEqual(auto.slice(0, 30));
+  });
+
+  it("budgets each kind on its own", () => {
+    const manual = Array.from({ length: 22 }, (_, i) => `${stamp(i)}.json`);
+    const auto = Array.from(
+      { length: 3 },
+      (_, i) => `${stamp(i)}${AUTO_SNAPSHOT_SUFFIX}.json`,
+    );
+    const doomed = retentionDeletions([...manual, ...auto], 20, 10);
+    expect(doomed).toEqual(manual.slice(0, 2));
+    expect(AUTO_SNAPSHOT_RETENTION).toBeLessThan(SNAPSHOT_RETENTION);
   });
 });

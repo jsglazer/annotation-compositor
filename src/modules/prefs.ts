@@ -10,6 +10,7 @@ import {
 } from "../core/entryFormat.js";
 import type { LabelFilter } from "../core/entryFormat.js";
 import { DEFAULT_TEX_PREAMBLE } from "../core/texPreamble.js";
+import { migrateKeyedMap } from "../core/itemScope.js";
 import { TAG_TYPE_AUTOMATIC, TAG_TYPE_MANUAL } from "../core/types.js";
 import type { ColorRule, FolderPath, TagType } from "../core/types.js";
 
@@ -41,7 +42,14 @@ export const PREF_KEYS = {
   labelFilter: `${BRANCH}.labelFilter`,
   texPageBreak: `${BRANCH}.texPageBreak`,
   texPreamble: `${BRANCH}.texPreamble`,
+  // Local only, never synced: when a synced pref last changed without the
+  // change having reached the settings note yet (0 = nothing pending).
+  syncPendingSince: `${BRANCH}.syncPendingSince`,
 } as const;
+
+/** Zotero's local HTTP server port (Zotero's own pref, default 23119). */
+const HTTP_SERVER_PORT_PREF = "extensions.zotero.httpServer.port";
+export const DEFAULT_HTTP_SERVER_PORT = 23119;
 
 /**
  * The prefs that travel between machines via Zotero's synced settings.
@@ -106,7 +114,11 @@ export function setTagPrefix(prefix: string): void {
   Zotero.Prefs.set(PREF_KEYS.tagPrefix, prefix, true);
 }
 
-/** Group tags are AUTOMATIC (type 1) by default; the pref can switch the library. */
+/**
+ * Group tags are MANUAL (type 0) by default, which Zotero's "Delete Automatic
+ * Tags in This Library" does not touch; the pref can switch them to AUTOMATIC
+ * (type 1).
+ */
 export function getTagType(): TagType {
   const value = Zotero.Prefs.get(PREF_KEYS.tagType, true);
   return value === 1 || value === "1" ? TAG_TYPE_AUTOMATIC : TAG_TYPE_MANUAL;
@@ -137,21 +149,55 @@ export function setLibraryColorRules(rules: readonly ColorRule[]): void {
   Zotero.Prefs.set(PREF_KEYS.libraryColorRules, JSON.stringify(rules), true);
 }
 
-/** Per-item colour rules, keyed by item key. */
-export function getItemColorRules(itemKey: string): ColorRule[] {
-  return (
-    readJSON<Record<string, ColorRule[]>>(PREF_KEYS.itemColorRules, {})[itemKey] ?? []
-  );
+/**
+ * Per-item colour rules, keyed by library-qualified item key
+ * (`${libraryID}/${key}`). Rules written by 1.0.15 and earlier under the bare
+ * key are still honoured via `legacyKey` until {@link migrateItemColorRules}
+ * re-keys them.
+ */
+export function getItemColorRules(scopedKey: string, legacyKey?: string): ColorRule[] {
+  const all = readJSON<Record<string, ColorRule[]>>(PREF_KEYS.itemColorRules, {});
+  return all[scopedKey] ?? (legacyKey === undefined ? undefined : all[legacyKey]) ?? [];
 }
 
-export function setItemColorRules(itemKey: string, rules: readonly ColorRule[]): void {
+export function setItemColorRules(scopedKey: string, rules: readonly ColorRule[]): void {
   const all = readJSON<Record<string, ColorRule[]>>(PREF_KEYS.itemColorRules, {});
   if (rules.length === 0) {
-    delete all[itemKey];
+    delete all[scopedKey];
   } else {
-    all[itemKey] = [...rules];
+    all[scopedKey] = [...rules];
   }
   Zotero.Prefs.set(PREF_KEYS.itemColorRules, JSON.stringify(all), true);
+}
+
+/** Re-key bare-key per-item colour rules (see `core/itemScope.ts`). */
+export function migrateItemColorRules(
+  resolve: (bareKey: string) => string | null,
+): boolean {
+  const all = readJSON<Record<string, ColorRule[]>>(PREF_KEYS.itemColorRules, {});
+  const { map, changed } = migrateKeyedMap(all, resolve);
+  if (changed) {
+    Zotero.Prefs.set(PREF_KEYS.itemColorRules, JSON.stringify(map), true);
+  }
+  return changed;
+}
+
+/**
+ * Sticky folder per library-qualified item key, persisted only when the pref
+ * says so. Bare keys from 1.0.15 and earlier are re-keyed via `resolve`.
+ */
+export function migratePersistedStickyGroups(
+  resolve: (bareKey: string) => string | null,
+): boolean {
+  if (!getPersistStickyGroup()) {
+    return false;
+  }
+  const stored = readJSON<Record<string, FolderPath>>(PREF_KEYS.stickyGroups, {});
+  const { map, changed } = migrateKeyedMap(stored, resolve);
+  if (changed) {
+    Zotero.Prefs.set(PREF_KEYS.stickyGroups, JSON.stringify(map), true);
+  }
+  return changed;
 }
 
 /** Sticky folder per item key, persisted only when the pref says so. */
@@ -297,6 +343,27 @@ export function applySyncedPrefs(values: Readonly<Record<string, unknown>>): num
     }
   }
   return applied;
+}
+
+/** When a synced pref changed without reaching the settings note yet; 0 = none. */
+export function getSyncPendingSince(): number {
+  const value = Zotero.Prefs.get(PREF_KEYS.syncPendingSince, true);
+  // Stored as a string: integer prefs are 32-bit and a ms timestamp is not.
+  const parsed = typeof value === "string" ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function setSyncPendingSince(value: number): void {
+  Zotero.Prefs.set(PREF_KEYS.syncPendingSince, String(Math.max(0, value)), true);
+}
+
+/** The port Zotero's local HTTP server listens on. */
+export function getHttpServerPort(): number {
+  const value = Zotero.Prefs.get(HTTP_SERVER_PORT_PREF, true);
+  const port = typeof value === "number" ? value : Number(value);
+  return Number.isInteger(port) && port > 0 && port < 65536
+    ? port
+    : DEFAULT_HTTP_SERVER_PORT;
 }
 
 /** First-run warning about "Delete Automatic Tags in This Library". */

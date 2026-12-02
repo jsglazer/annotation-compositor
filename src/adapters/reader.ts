@@ -107,16 +107,55 @@ export async function openAndNavigate(annotation: Zotero.Item): Promise<boolean>
  * observable from outside), so `ReaderSelectionWatcher` below polls this.
  * Any unrecognised shape is treated as "no selection" rather than thrown.
  */
-function selectedAnnotationKey(reader: ValidatedReader): string | null {
-  const state = (
+let probeWarned = false;
+
+/**
+ * Log (once per session) that the reader's private state no longer has the
+ * shape the selection probe expects, so a Zotero update that silently breaks
+ * reader→panel selection sync leaves a trace in the error console.
+ */
+export function warnProbeShape(
+  detail: string,
+  log: (error: Error) => void = (e) => Zotero.logError(e),
+): boolean {
+  if (probeWarned) {
+    return false;
+  }
+  probeWarned = true;
+  log(
+    new Error(
+      `[annotation-compositor] reader selection probe: unrecognised reader state (${detail}); selecting a highlight in the PDF will not select it in the Groups panel`,
+    ),
+  );
+  return true;
+}
+
+/** Re-arm the one-shot warning (shutdown, tests). */
+export function resetProbeWarning(): void {
+  probeWarned = false;
+}
+
+export function selectedAnnotationKey(reader: ValidatedReader): string | null {
+  const internal = (
     reader as unknown as {
       _internalReader?: { _state?: { selectedAnnotationIDs?: unknown } };
     }
-  )._internalReader?._state;
-  const ids = state?.selectedAnnotationIDs;
-  return Array.isArray(ids) && ids.length === 1 && typeof ids[0] === "string"
-    ? ids[0]
-    : null;
+  )._internalReader;
+  // A reader still loading has no internal reader yet: that is normal, not a
+  // changed shape.
+  if (internal === undefined || internal === null) {
+    return null;
+  }
+  const ids = internal._state?.selectedAnnotationIDs;
+  if (!Array.isArray(ids)) {
+    warnProbeShape(
+      internal._state === undefined
+        ? "no _state"
+        : "selectedAnnotationIDs is not an array",
+    );
+    return null;
+  }
+  return ids.length === 1 && typeof ids[0] === "string" ? ids[0] : null;
 }
 
 /** Reports the moment a reader's single-annotation selection changes. */
@@ -142,6 +181,7 @@ export class ReaderSelectionWatcher {
       this.timer = null;
     }
     this.lastByAttachment.clear();
+    resetProbeWarning();
   }
 
   private poll(): void {
@@ -163,8 +203,9 @@ export class ReaderSelectionWatcher {
 }
 
 /**
- * Sticky-group state, keyed by the key of the top-level item that owns the
- * folder.
+ * Sticky-group state, keyed by the library-qualified key
+ * (`${libraryID}/${key}`, see `core/itemScope.ts`) of the top-level item that
+ * owns the folder.
  *
  * Keyed by ITEM rather than by reader tab id, because a folder path only means
  * anything inside the item whose annotation tags define it. Zotero hands out

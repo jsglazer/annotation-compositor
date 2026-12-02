@@ -15,46 +15,54 @@
  *    one item's folders into a pane showing another item.
  *  - A plain selection change must NOT re-render. Replacing the row mid-gesture
  *    is what stopped `dblclick` from ever firing.
+ *
+ * The file is the RENDER + INTERACTION layer only. Per-item UI state lives in
+ * `panelState.ts`, drag payloads in `panelDrag.ts`, every library-changing
+ * command in `panelCommands.ts`, and the selection rules in
+ * `core/selection.ts`.
  */
 import { buildViewModel, collectExistingPaths, collectFolderKeys } from "../core/tree.js";
-import { keyToPath, pathKey, remapKeys, validateFolderName } from "../core/path.js";
+import { keyToPath, pathKey } from "../core/path.js";
 import { FLAT_SEPARATOR } from "../core/menuModel.js";
 import {
-  assignAnnotations,
-  deleteFolder,
-  renameFolder,
-  reparentFolder,
-  unassignAnnotations,
-} from "../core/rewrite.js";
+  FOLDER_PREFIX,
+  clickKind,
+  clickSelection,
+  contextMenuTargets,
+  externalSelection,
+  rangeSelection,
+  selectedAnnotationIds,
+} from "../core/selection.js";
 import { ANNOTATION_TYPES } from "../core/types.js";
-import type { AnnotationRecord, FolderNode, FolderPath, UiState } from "../core/types.js";
-import { resolveColorLabel } from "../core/colorNames.js";
+import type { AnnotationRecord, FolderNode, FolderPath } from "../core/types.js";
 import { formatRowPage, truncateRowText } from "../core/rowLabel.js";
-import { confirm, promptText, promptTextChecked } from "../adapters/dialogs.js";
-import { getCustomColorLabels } from "../adapters/colorLabels.js";
+import type { AnnotationSet } from "../adapters/annotations.js";
+import { itemScopeKey } from "../adapters/itemScope.js";
 import { openPopupMenu } from "../adapters/popupMenu.js";
+import type { PopupMenuItem } from "../adapters/popupMenu.js";
 import { openAndNavigate } from "../adapters/reader.js";
 import type { StickyGroupRegistry } from "../adapters/reader.js";
 import type { GroupService } from "./groupService.js";
+import { PanelCommands } from "./panelCommands.js";
+import { readDrag, writeDrag } from "./panelDrag.js";
+import type { DragPayload } from "./panelDrag.js";
+import {
+  UNGROUPED_KEY,
+  createPanelState,
+  toUiState,
+  toggleCollapse,
+} from "./panelState.js";
+import type { PanelState } from "./panelState.js";
 import {
   getArrowKeysScroll,
   getNavigateOnClick,
   getSelectionColor,
-  getStickyOnCreate,
   getTagPrefix,
   getUseCustomSelectionColor,
 } from "./prefs.js";
 
 export const SECTION_ID = "annotation-compositor-groups";
 const STYLESHEET_URL = "chrome://annotationcompositor/content/annotation-compositor.css";
-const DRAG_MIME = "application/x-annotation-compositor";
-
-/**
- * Collapse key for the derived Ungrouped bucket. A real folder key is path
- * segments joined by "/", and segments are non-empty after trimming, so no
- * folder can ever produce a key starting with the separator.
- */
-const UNGROUPED_KEY = "/ungrouped";
 
 /** How long a single click waits to see whether it is really a double click. */
 const DOUBLE_CLICK_MS = 260;
@@ -102,37 +110,6 @@ const TYPE_MARKS: Readonly<Record<string, string>> = {
   text: "T",
 };
 
-interface PanelState {
-  collapsedKeys: Set<string>;
-  pendingFolderKeys: Set<string>;
-  /** The filter actually applied to the tree. */
-  filter: string;
-  /**
-   * What the filter box shows. Runs ahead of `filter` while the typing delay
-   * is pending, so a notifier-driven refresh mid-word keeps the typed text.
-   */
-  filterDraft: string;
-  /** Annotation types to show; empty means every type. */
-  types: Set<string>;
-  selection: Set<string>;
-  /** Folder keys used recently, most recent first (feeds the reader menu). */
-  recents: string[];
-  /** Annotation ids in rendered order, for shift-click range selection. */
-  visibleOrder: string[];
-  /** Shift-click range anchor: the last annotation clicked without a modifier. */
-  lastClickedId: string | null;
-  /** The row the arrow keys move from: the last annotation clicked or stepped to. */
-  cursorId: string | null;
-  /** False until the first render has collapsed this item's folders. */
-  seeded: boolean;
-}
-
-interface DragPayload {
-  readonly ids: string[];
-  readonly sourceKey: string | null;
-  readonly folderKey: string | null;
-}
-
 /** One place Zotero has rendered the section, plus the item it belongs to. */
 interface LiveBody {
   readonly body: HTMLElement;
@@ -175,12 +152,53 @@ export class GroupsPanel {
   private colorFilter = new Set<string>();
   /** Bodies that already carry the keyboard listener. */
   private readonly keyedBodies = new WeakSet<HTMLElement>();
+  /**
+   * Annotation sets loaded during the current refresh pass, by scoped key.
+   * Non-null only inside {@link withLoadCache}, so a refresh that paints the
+   * same item into two panes (library + reader) loads it once.
+   */
+  private loadCache: Map<string, AnnotationSet> | null = null;
+  readonly commands: PanelCommands;
 
-  constructor(private readonly host: PanelHost) {}
+  constructor(private readonly host: PanelHost) {
+    this.commands = new PanelCommands({
+      service: host.service,
+      sticky: host.sticky,
+      state: (item) => this.state(item),
+      refresh: () => this.refresh(),
+    });
+  }
 
   /** Folder keys the user touched most recently, for the reader context menu. */
   recentsFor(item: Zotero.Item): string[] {
-    return [...this.state(item.key).recents];
+    return [...this.state(item).recents];
+  }
+
+  /** The item's annotations, from the current pass's cache when inside one. */
+  private load(item: Zotero.Item): AnnotationSet {
+    if (this.loadCache === null) {
+      return this.host.service.load(item);
+    }
+    const key = itemScopeKey(item);
+    let set = this.loadCache.get(key);
+    if (set === undefined) {
+      set = this.host.service.load(item);
+      this.loadCache.set(key, set);
+    }
+    return set;
+  }
+
+  /** Run `task` with one annotation load per item, however many panes show it. */
+  private withLoadCache<T>(task: () => T): T {
+    if (this.loadCache !== null) {
+      return task();
+    }
+    this.loadCache = new Map();
+    try {
+      return task();
+    } finally {
+      this.loadCache = null;
+    }
   }
 
   /**
@@ -189,9 +207,9 @@ export class GroupsPanel {
    * were therefore missing from every menu until something was moved into them.
    */
   pathsFor(item: Zotero.Item): FolderPath[] {
-    const records = this.host.service.load(item).records;
+    const records = this.load(item).records;
     const keys = new Set(collectExistingPaths(records, getTagPrefix()).map(pathKey));
-    for (const key of this.state(item.key).pendingFolderKeys) {
+    for (const key of this.state(item).pendingFolderKeys) {
       keys.add(key);
     }
     return [...keys].sort().map(keyToPath);
@@ -394,7 +412,7 @@ export class GroupsPanel {
       return;
     }
     const { item } = entry;
-    const state = this.state(item.key);
+    const state = this.state(item);
     const order = state.visibleOrder;
     if (order.length === 0) {
       return;
@@ -417,7 +435,7 @@ export class GroupsPanel {
       if (state.lastClickedId === null) {
         state.lastClickedId = current ?? id;
       }
-      this.extendSelection(state, id);
+      state.selection = new Set(rangeSelection(order, state.lastClickedId, id));
     } else {
       state.selection.clear();
       state.selection.add(id);
@@ -439,15 +457,23 @@ export class GroupsPanel {
   /** Re-render every panel currently on screen (notifier-driven). */
   refresh(): void {
     this.bodies = this.bodies.filter((entry) => entry.body.isConnected);
-    for (const entry of this.bodies) {
-      this.render(entry.body, entry.item);
-    }
+    this.withLoadCache(() => {
+      for (const entry of this.bodies) {
+        try {
+          this.render(entry.body, entry.item);
+        } catch (error) {
+          // One pane failing to paint must not leave the others stale.
+          Zotero.logError(error as Error);
+        }
+      }
+    });
   }
 
   /** The live bodies showing `item`, for in-place updates. */
   private bodiesFor(item: Zotero.Item): HTMLElement[] {
+    const key = itemScopeKey(item);
     return this.bodies
-      .filter((entry) => entry.body.isConnected && entry.item.key === item.key)
+      .filter((entry) => entry.body.isConnected && itemScopeKey(entry.item) === key)
       .map((entry) => entry.body);
   }
 
@@ -459,38 +485,40 @@ export class GroupsPanel {
    */
   handleExternalSelection(attachmentID: number, annotationKey: string): void {
     this.bodies = this.bodies.filter((entry) => entry.body.isConnected);
-    for (const { body, item } of [...this.bodies]) {
-      const set = this.host.service.load(item);
-      const belongs = set.attachments.some(
-        (attachment) => attachment.id === attachmentID,
-      );
-      if (!belongs || !set.itemsByKey.has(annotationKey)) {
-        continue;
+    this.withLoadCache(() => {
+      for (const { body, item } of [...this.bodies]) {
+        const set = this.load(item);
+        const belongs = set.attachments.some(
+          (attachment) => attachment.id === attachmentID,
+        );
+        if (!belongs || !set.itemsByKey.has(annotationKey)) {
+          continue;
+        }
+        const state = this.state(item);
+        // Already part of what is selected here — including a multi-annotation
+        // range the user just built with shift-click — the selection is kept
+        // as is. Focus and scroll still follow: skipping them too (an early
+        // `continue`) left the keyboard in the reader whenever an
+        // already-selected highlight was clicked in the PDF.
+        const next = externalSelection(state.selection, annotationKey);
+        if (next !== null) {
+          state.selection = next;
+          state.lastClickedId = annotationKey;
+          this.applySelection(body, state);
+        }
+        state.cursorId = annotationKey;
+        body
+          .querySelector<HTMLElement>(
+            `.ac-annotation[data-id="${CSS.escape(annotationKey)}"]`,
+          )
+          ?.scrollIntoView({ block: "nearest" });
+        // A highlight clicked in the PDF hands the keyboard to the panel, so the
+        // arrow keys carry on from that annotation.
+        if (this.isVisible(body)) {
+          body.focus({ preventScroll: true });
+        }
       }
-      const state = this.state(item.key);
-      // Already part of what is selected here — including a multi-annotation
-      // range the user just built with shift-click. Reducing that to the single
-      // annotation the reader happens to have focused would throw the
-      // selection away, so leave it alone.
-      if (state.selection.has(annotationKey)) {
-        continue;
-      }
-      state.selection.clear();
-      state.selection.add(annotationKey);
-      state.lastClickedId = annotationKey;
-      state.cursorId = annotationKey;
-      this.applySelection(body, state);
-      body
-        .querySelector<HTMLElement>(
-          `.ac-annotation[data-id="${CSS.escape(annotationKey)}"]`,
-        )
-        ?.scrollIntoView({ block: "nearest" });
-      // A highlight clicked in the PDF hands the keyboard to the panel, so the
-      // arrow keys carry on from that annotation.
-      if (this.isVisible(body)) {
-        body.focus({ preventScroll: true });
-      }
-    }
+    });
   }
 
   /** Add the panel stylesheet once per document, tracked for shutdown removal. */
@@ -505,58 +533,20 @@ export class GroupsPanel {
     doc.documentElement.appendChild(link);
   }
 
-  private state(itemKey: string): PanelState {
-    let state = this.stateByItem.get(itemKey);
+  /** UI state per library-qualified item key. */
+  private state(item: Zotero.Item): PanelState {
+    const key = itemScopeKey(item);
+    let state = this.stateByItem.get(key);
     if (state === undefined) {
-      state = {
-        collapsedKeys: new Set<string>(),
-        pendingFolderKeys: new Set<string>(),
-        filter: "",
-        filterDraft: "",
-        types: new Set<string>(),
-        selection: new Set<string>(),
-        recents: [],
-        visibleOrder: [],
-        lastClickedId: null,
-        cursorId: null,
-        seeded: false,
-      };
-      this.stateByItem.set(itemKey, state);
+      state = createPanelState(key);
+      this.stateByItem.set(key, state);
     }
     return state;
   }
 
-  private uiState(state: PanelState): UiState {
-    return {
-      collapsedKeys: [...state.collapsedKeys],
-      pendingFolderKeys: [...state.pendingFolderKeys],
-      filter: state.filter,
-      types: [...state.types],
-      colors: [...this.colorFilter],
-    };
-  }
-
-  /**
-   * Move every UI-state key that names `source` (or something below it) onto
-   * `target`. Called after a rename or reparent so collapse state, pending
-   * empty folders, the recents list and the sticky pin follow the folder
-   * instead of being orphaned — an orphaned collapse key is why a renamed
-   * folder sprang open and why its twisty then stopped responding.
-   */
-  private remapState(
-    item: Zotero.Item,
-    state: PanelState,
-    source: FolderPath,
-    target: FolderPath,
-  ): void {
-    this.host.sticky.remap(item.key, source, target);
-    state.collapsedKeys = new Set(remapKeys(state.collapsedKeys, source, target));
-    state.pendingFolderKeys = new Set(remapKeys(state.pendingFolderKeys, source, target));
-    state.recents = remapKeys(state.recents, source, target);
-    const sourceKey = `folder:${pathKey(source)}`;
-    if (state.selection.delete(sourceKey)) {
-      state.selection.add(`folder:${pathKey(target)}`);
-    }
+  /** Whether `folder` is the item's sticky folder. */
+  private isSticky(state: PanelState, folderKey: string): boolean {
+    return pathKey(this.host.sticky.get(state.scopedKey) ?? []) === folderKey;
   }
 
   /**
@@ -586,51 +576,19 @@ export class GroupsPanel {
     return order;
   }
 
-  /** Shift-click: select the contiguous range from the last anchor to `id`. */
-  private extendSelection(state: PanelState, id: string): void {
-    const anchor = state.lastClickedId;
-    const from = anchor === null ? -1 : state.visibleOrder.indexOf(anchor);
-    const to = state.visibleOrder.indexOf(id);
-    if (from === -1 || to === -1) {
-      state.selection.clear();
-      state.selection.add(id);
-      return;
-    }
-    const [start, end] = from <= to ? [from, to] : [to, from];
-    state.selection.clear();
-    for (let i = start; i <= end; i += 1) {
-      state.selection.add(state.visibleOrder[i]);
-    }
-  }
-
-  private noteRecent(state: PanelState, key: string): void {
-    state.recents = [key, ...state.recents.filter((existing) => existing !== key)].slice(
-      0,
-      8,
-    );
-  }
-
-  private toggleCollapse(state: PanelState, key: string): void {
-    if (state.collapsedKeys.has(key)) {
-      state.collapsedKeys.delete(key);
-    } else {
-      state.collapsedKeys.add(key);
-    }
-  }
-
   // ---------------------------------------------------------------- rendering
 
   private render(body: HTMLElement, item: Zotero.Item): void {
     const doc = body.ownerDocument;
-    const state = this.state(item.key);
+    const state = this.state(item);
     const prefix = getTagPrefix();
     if (getUseCustomSelectionColor()) {
       body.style.setProperty("--ac-selection-color", getSelectionColor());
     } else {
       body.style.removeProperty("--ac-selection-color");
     }
-    const records = this.host.service.load(item).records;
-    let model = buildViewModel(records, prefix, this.uiState(state));
+    const records = this.load(item).records;
+    let model = buildViewModel(records, prefix, toUiState(state, this.colorFilter));
     // First render of this item: every folder starts collapsed, so an item with
     // a few hundred highlights opens as a short list of folder names instead of
     // the whole tree. Nothing is collapsed yet at this point, so the model still
@@ -641,7 +599,7 @@ export class GroupsPanel {
       for (const key of collectFolderKeys(model.folders)) {
         state.collapsedKeys.add(key);
       }
-      model = buildViewModel(records, prefix, this.uiState(state));
+      model = buildViewModel(records, prefix, toUiState(state, this.colorFilter));
     }
     const ungroupedCollapsed = state.collapsedKeys.has(UNGROUPED_KEY);
     state.visibleOrder = this.renderOrder(
@@ -701,7 +659,7 @@ export class GroupsPanel {
     for (const row of rows(".ac-folder-row[data-key]")) {
       row.classList.toggle(
         "ac-selected",
-        state.selection.has(`folder:${row.dataset.key ?? ""}`),
+        state.selection.has(`${FOLDER_PREFIX}${row.dataset.key ?? ""}`),
       );
     }
   }
@@ -733,7 +691,7 @@ export class GroupsPanel {
 
     bar.append(
       button("＋", "New folder", () => {
-        void this.createFolder(item, state, []);
+        void this.commands.run("New folder", () => this.commands.createFolder(item, []));
       }),
       button("⌄", "Expand all", () => {
         state.collapsedKeys.clear();
@@ -750,12 +708,16 @@ export class GroupsPanel {
         this.refresh();
       }),
       button("⤓", "Export selected folders", () => {
-        void this.host.exportItem(item, this.selectedFolderPaths(state, records));
+        void this.commands.run("Export", () =>
+          this.host.exportItem(item, this.selectedFolderPaths(state, records)),
+        );
       }),
       button("⇊", "Export all folders and ungrouped annotations", () => {
-        void this.host.exportItem(item, collectExistingPaths(records, getTagPrefix()), {
-          all: true,
-        });
+        void this.commands.run("Export", () =>
+          this.host.exportItem(item, collectExistingPaths(records, getTagPrefix()), {
+            all: true,
+          }),
+        );
       }),
     );
 
@@ -875,8 +837,8 @@ export class GroupsPanel {
     records: readonly AnnotationRecord[],
   ): FolderPath[] {
     const selected = [...state.selection]
-      .filter((key) => key.startsWith("folder:"))
-      .map((key) => keyToPath(key.slice("folder:".length)));
+      .filter((key) => key.startsWith(FOLDER_PREFIX))
+      .map((key) => keyToPath(key.slice(FOLDER_PREFIX.length)));
     return selected.length > 0 ? selected : collectExistingPaths(records, getTagPrefix());
   }
 
@@ -909,7 +871,7 @@ export class GroupsPanel {
 
     // The sticky folder is where this item's new annotations land, so it is
     // worth marking rather than leaving to memory.
-    if (pathKey(this.host.sticky.get(item.key) ?? []) === folder.key) {
+    if (this.isSticky(state, folder.key)) {
       const pin = doc.createElement("span");
       pin.className = "ac-sticky";
       pin.textContent = "📌";
@@ -932,7 +894,7 @@ export class GroupsPanel {
 
     row.append(swatches, count);
     row.addEventListener("click", () => {
-      const key = `folder:${folder.key}`;
+      const key = `${FOLDER_PREFIX}${folder.key}`;
       if (state.selection.has(key)) {
         state.selection.delete(key);
       } else {
@@ -940,7 +902,7 @@ export class GroupsPanel {
       }
       this.refreshSelection(item, state);
     });
-    if (state.selection.has(`folder:${folder.key}`)) {
+    if (state.selection.has(`${FOLDER_PREFIX}${folder.key}`)) {
       row.classList.add("ac-selected");
     }
     row.addEventListener("contextmenu", (event) => {
@@ -948,7 +910,7 @@ export class GroupsPanel {
       this.folderMenu(doc, event, item, state, folder);
     });
     row.addEventListener("dragstart", (event) => {
-      this.startDrag(event, { ids: [], sourceKey: null, folderKey: folder.key });
+      writeDrag(event.dataTransfer, { ids: [], sourceKey: null, folderKey: folder.key });
     });
     this.makeDropTarget(row, item, state, folder.path);
 
@@ -986,7 +948,7 @@ export class GroupsPanel {
     if (canToggle) {
       twisty.addEventListener("click", (event) => {
         event.stopPropagation();
-        this.toggleCollapse(state, key);
+        toggleCollapse(state, key);
         this.refresh();
       });
     }
@@ -1072,27 +1034,24 @@ export class GroupsPanel {
     row.append(swatch, mark, text, page);
 
     row.addEventListener("click", (event) => {
-      const range = event.shiftKey;
-      const toggle = event.ctrlKey || event.metaKey;
-      if (range) {
-        this.extendSelection(state, annotation.id);
-      } else if (toggle) {
-        if (state.selection.has(annotation.id)) {
-          state.selection.delete(annotation.id);
-        } else {
-          state.selection.add(annotation.id);
-        }
-        state.lastClickedId = annotation.id;
-      } else {
-        state.selection.clear();
-        state.selection.add(annotation.id);
+      // Shift extends a contiguous range from the anchor; Command (macOS) or
+      // Ctrl (elsewhere) adds or removes one row.
+      const kind = clickKind(event, Zotero.isMac);
+      state.selection = clickSelection(
+        state.selection,
+        state.visibleOrder,
+        state.lastClickedId,
+        annotation.id,
+        kind,
+      );
+      if (kind !== "range") {
         state.lastClickedId = annotation.id;
       }
       state.cursorId = annotation.id;
       // Selection only — repainting classes keeps this row alive so the second
       // half of a double click still lands on it.
       this.refreshSelection(item, state);
-      if (!range && !toggle && getNavigateOnClick()) {
+      if (kind === "plain" && getNavigateOnClick()) {
         this.scheduleNavigate(item, annotation.id);
       } else {
         // A navigate scheduled by the FIRST (unmodified) click is still
@@ -1104,10 +1063,11 @@ export class GroupsPanel {
     });
     row.addEventListener("dblclick", () => {
       this.cancelNavigate();
-      void (async () => {
-        ztoolkit.copyText(await this.clipboardText(annotation));
-        ztoolkit.notify("Annotation Compositor", "Copied to clipboard.");
-      })();
+      void this.commands.run(
+        "Copy",
+        () => this.commands.copyAnnotations(item, [annotation.id]),
+        { refresh: false },
+      );
     });
     row.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -1115,9 +1075,9 @@ export class GroupsPanel {
     });
     row.addEventListener("dragstart", (event) => {
       const ids = state.selection.has(annotation.id)
-        ? [...state.selection].filter((id) => !id.startsWith("folder:"))
+        ? selectedAnnotationIds(state.selection, state.visibleOrder)
         : [annotation.id];
-      this.startDrag(event, {
+      writeDrag(event.dataTransfer, {
         ids,
         sourceKey: folderPath === null ? null : pathKey(folderPath),
         folderKey: null,
@@ -1136,7 +1096,11 @@ export class GroupsPanel {
     this.cancelNavigate();
     this.clickTimer = setTimeout(() => {
       this.clickTimer = null;
-      void this.navigateAlways(item, annotationKey);
+      void this.commands.run(
+        "Opening the annotation",
+        () => this.navigateAlways(item, annotationKey),
+        { refresh: false },
+      );
     }, DOUBLE_CLICK_MS);
   }
 
@@ -1147,7 +1111,11 @@ export class GroupsPanel {
     }
   }
 
-  /** Right-click on an annotation: add it (and the rest of the selection) to a folder. */
+  /**
+   * Right-click on an annotation. Inside the selection the menu acts on every
+   * selected annotation; outside it, that row is selected alone first. Offers
+   * Copy and Delete, then every folder to add the annotations to.
+   */
   private annotationMenu(
     doc: Document,
     event: MouseEvent,
@@ -1155,113 +1123,59 @@ export class GroupsPanel {
     state: PanelState,
     annotation: AnnotationRecord,
   ): void {
-    const ids = state.selection.has(annotation.id)
-      ? [...state.selection].filter((id) => !id.startsWith("folder:"))
-      : [annotation.id];
+    const target = contextMenuTargets(state.selection, state.visibleOrder, annotation.id);
+    if (target.selection !== null) {
+      state.selection = target.selection;
+      state.lastClickedId = annotation.id;
+      state.cursorId = annotation.id;
+      this.refreshSelection(item, state);
+    }
+    const ids = target.ids;
+    const count = ids.length === 1 ? "" : ` ${ids.length} Annotations`;
     // Includes folders created in this session that hold nothing yet — they
     // have no tag, so a tag-only listing left them out of this menu entirely.
     const paths = this.pathsFor(item);
-    const items = paths.map((path) => ({
-      label: path.join(FLAT_SEPARATOR),
-      onCommand: () => void this.assignToFolder(item, state, ids, path),
-    }));
-    openPopupMenu(doc, event, [
-      ...items,
+    const run = (what: string, task: () => Promise<unknown>) => (): void => {
+      void this.commands.run(what, task);
+    };
+    const entries: PopupMenuItem[] = [
       {
-        label: paths.length > 0 ? "New folder…" : "New folder… (no folders yet)",
-        onCommand: () => void this.createFolder(item, state, [], ids),
+        label: `Copy${count}`,
+        onCommand: () =>
+          void this.commands.run("Copy", () => this.commands.copyAnnotations(item, ids), {
+            refresh: false,
+          }),
       },
-    ]);
-  }
-
-  private async assignToFolder(
-    item: Zotero.Item,
-    state: PanelState,
-    ids: readonly string[],
-    target: FolderPath,
-  ): Promise<void> {
-    const outcome = await this.host.service.mutate(item, "pre-assign", (recs, prefix) =>
-      assignAnnotations(recs, prefix, ids, target, { mode: "add" }),
-    );
-    this.noteRecent(state, pathKey(target));
-    this.report(outcome);
-    this.refresh();
-  }
-
-  /**
-   * Plain-text clipboard payload for one annotation:
-   * `{annotated text} ({Color}: {page})`, followed by the comment (if any)
-   * on its own paragraph. `{Color}` is the Enhanced Notes custom label for
-   * the annotation's color when one is set, else Zotero's built-in name.
-   */
-  private async clipboardText(annotation: AnnotationRecord): Promise<string> {
-    const primary =
-      annotation.text.length > 0
-        ? annotation.text
-        : annotation.comment.length > 0
-          ? annotation.comment
-          : `(${annotation.type})`;
-    const colorLabel = resolveColorLabel(annotation.color, await getCustomColorLabels());
-    const suffix =
-      annotation.pageLabel.length > 0
-        ? `${colorLabel}: ${annotation.pageLabel}`
-        : colorLabel;
-    const line = `${primary} (${suffix})`;
-    return annotation.text.length > 0 && annotation.comment.length > 0
-      ? `${line}\n\n${annotation.comment}`
-      : line;
+      {
+        label: `Delete${count}…`,
+        onCommand: run("Delete", () => this.commands.deleteAnnotations(item, ids)),
+      },
+      { label: "", separator: true },
+      ...paths.map((path) => ({
+        label: `Add to: ${path.join(FLAT_SEPARATOR)}`,
+        onCommand: run("Add to group", () =>
+          this.commands.assignToFolder(item, ids, path),
+        ),
+      })),
+      {
+        label:
+          paths.length > 0 ? "Add to new folder…" : "Add to new folder… (no folders yet)",
+        onCommand: run("New folder", () => this.commands.createFolder(item, [], ids)),
+      },
+    ];
+    openPopupMenu(doc, event, entries);
   }
 
   private async navigateAlways(item: Zotero.Item, annotationKey: string): Promise<void> {
-    const annotation = this.host.service.load(item).itemsByKey.get(annotationKey);
+    const annotation = this.load(item).itemsByKey.get(annotationKey);
     if (annotation === undefined) {
       return;
     }
     if (!(await openAndNavigate(annotation))) {
-      this.error("Could not open the annotation in a reader.");
+      this.commands.error("Could not open the annotation in a reader.");
       return;
     }
     this.refocusSoon(item);
-  }
-
-  private startDrag(event: DragEvent, payload: DragPayload): void {
-    const transfer = event.dataTransfer;
-    if (transfer === null) {
-      return;
-    }
-    const raw = JSON.stringify(payload);
-    transfer.setData(DRAG_MIME, raw);
-    // Gecko will not start a drag whose DataTransfer carries only an unknown
-    // custom type; the plain-text copy makes the drag valid and doubles as the
-    // read-back path when the custom type does not survive the drop.
-    transfer.setData("text/plain", raw);
-    transfer.effectAllowed = "copyMove";
-  }
-
-  /** Read a drag payload back, tolerating the loss of the custom MIME type. */
-  private readDrag(event: DragEvent): DragPayload | null {
-    const transfer = event.dataTransfer;
-    if (transfer === null) {
-      return null;
-    }
-    const raw = transfer.getData(DRAG_MIME) || transfer.getData("text/plain");
-    if (raw.length === 0) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(raw) as Partial<DragPayload>;
-      return Array.isArray(parsed.ids) &&
-        (parsed.folderKey === null || typeof parsed.folderKey === "string")
-        ? {
-            ids: parsed.ids,
-            sourceKey: typeof parsed.sourceKey === "string" ? parsed.sourceKey : null,
-            folderKey: parsed.folderKey ?? null,
-          }
-        : null;
-    } catch {
-      // Something else was dropped on the panel (a file, a Zotero item, text).
-      return null;
-    }
   }
 
   private makeDropTarget(
@@ -1302,9 +1216,12 @@ export class GroupsPanel {
       event.preventDefault();
       event.stopPropagation();
       clear();
-      const payload = this.readDrag(event);
+      const payload: DragPayload | null = readDrag(event.dataTransfer);
       if (payload !== null) {
-        void this.handleDrop(item, state, payload, target, this.isAddModifier(event));
+        const addOnly = this.isAddModifier(event);
+        void this.commands.run("Drop", () =>
+          this.commands.handleDrop(item, payload, target, addOnly),
+        );
       }
     });
   }
@@ -1314,72 +1231,6 @@ export class GroupsPanel {
     return Zotero.isMac ? event.metaKey : event.altKey;
   }
 
-  private async handleDrop(
-    item: Zotero.Item,
-    state: PanelState,
-    payload: DragPayload,
-    target: FolderPath,
-    addOnly: boolean,
-  ): Promise<void> {
-    if (payload.folderKey !== null) {
-      await this.moveFolder(item, state, keyToPath(payload.folderKey), target);
-      return;
-    }
-    if (payload.ids.length === 0) {
-      return;
-    }
-    if (target.length === 0) {
-      // Annotations dropped on the tree background have nowhere to go.
-      return;
-    }
-    // A drag out of the derived Ungrouped bucket has no source tag to remove,
-    // so it is always an add.
-    const sourcePath =
-      payload.sourceKey === null ? undefined : keyToPath(payload.sourceKey);
-    const outcome = await this.host.service.mutate(
-      item,
-      "pre-assign",
-      (records, prefix) =>
-        assignAnnotations(records, prefix, payload.ids, target, {
-          mode: addOnly || sourcePath === undefined ? "add" : "move",
-          sourcePath,
-        }),
-    );
-    this.noteRecent(state, pathKey(target));
-    // The destination now holds something, so it is no longer a pending folder.
-    state.pendingFolderKeys.delete(pathKey(target));
-    this.report(outcome);
-    this.refresh();
-  }
-
-  /**
-   * Reparent `source` under `newParent` (`[]` = top level), which is how a
-   * folder becomes a subfolder of another. A folder that exists only in UI
-   * state has no tags to rewrite, so it is moved in UI state alone.
-   */
-  private async moveFolder(
-    item: Zotero.Item,
-    state: PanelState,
-    source: FolderPath,
-    newParent: FolderPath,
-  ): Promise<void> {
-    const target = [...newParent, source[source.length - 1]];
-    if (pathKey(target) === pathKey(source)) {
-      return;
-    }
-    const outcome = await this.host.service.mutate(
-      item,
-      "pre-reparent",
-      (records, prefix) => reparentFolder(records, prefix, source, newParent),
-    );
-    if (!outcome.ok) {
-      this.report(outcome);
-      return;
-    }
-    this.remapState(item, state, source, target);
-    this.refresh();
-  }
-
   private folderMenu(
     doc: Document,
     event: MouseEvent,
@@ -1387,7 +1238,7 @@ export class GroupsPanel {
     state: PanelState,
     folder: FolderNode,
   ): void {
-    const isSticky = pathKey(this.host.sticky.get(item.key) ?? []) === folder.key;
+    const isSticky = this.isSticky(state, folder.key);
     // Every folder except this one and its own descendants is a legal new
     // parent; "Top level" un-nests. This is the menu-driven twin of dragging a
     // folder onto another folder.
@@ -1395,161 +1246,54 @@ export class GroupsPanel {
       (path) =>
         pathKey(path) !== folder.key && !pathKey(path).startsWith(`${folder.key}/`),
     );
+    const run = (what: string, task: () => Promise<unknown> | unknown) => (): void => {
+      void this.commands.run(what, task);
+    };
     openPopupMenu(doc, event, [
       {
         label: "Rename…",
-        onCommand: () => void this.renameFolder(item, state, folder.path),
+        onCommand: run("Rename", () => this.commands.renameFolder(item, folder.path)),
       },
       {
         label: "New subfolder…",
-        onCommand: () => void this.createFolder(item, state, folder.path),
+        onCommand: run("New folder", () => this.commands.createFolder(item, folder.path)),
       },
       {
         label: "Move to top level",
         disabled: folder.path.length === 1,
-        onCommand: () => void this.moveFolder(item, state, folder.path, []),
+        onCommand: run("Move folder", () =>
+          this.commands.moveFolder(item, folder.path, []),
+        ),
       },
       ...destinations.map((path) => ({
         label: `Move into: ${path.join(FLAT_SEPARATOR)}`,
-        onCommand: () => void this.moveFolder(item, state, folder.path, path),
+        onCommand: run("Move folder", () =>
+          this.commands.moveFolder(item, folder.path, path),
+        ),
       })),
       {
         label: "Delete folder",
-        onCommand: () => void this.deleteFolder(item, folder.path),
+        onCommand: run("Delete folder", () =>
+          this.commands.deleteFolder(item, folder.path),
+        ),
       },
       {
         label: isSticky ? "Unpin sticky group" : "Pin as sticky group",
-        onCommand: () => this.setSticky(item, isSticky ? null : folder.path),
+        onCommand: run("Sticky group", () =>
+          this.commands.setSticky(item, isSticky ? null : folder.path),
+        ),
       },
     ]);
   }
 
-  private setSticky(item: Zotero.Item, path: FolderPath | null): void {
-    this.host.sticky.set(item.key, path);
-    this.refresh();
-  }
-
-  /**
-   * Create a folder. `assignIds`, when given, are filed into it immediately —
-   * which is also what makes the folder real, since an empty folder has no tag.
-   */
-  private async createFolder(
-    item: Zotero.Item,
-    state: PanelState,
-    parent: FolderPath,
-    assignIds: readonly string[] = [],
-  ): Promise<void> {
-    const answer = promptTextChecked(
-      "New folder",
-      "Folder name:",
-      "",
-      "Pin as this item's sticky folder",
-      getStickyOnCreate(),
-    );
-    if (answer === null) {
-      return;
-    }
-    const check = validateFolderName(answer.value);
-    if (!check.ok || check.value === undefined) {
-      this.error(check.error ?? "Invalid folder name.");
-      return;
-    }
-    const path = [...parent, check.value];
-    const key = pathKey(path);
-    if (answer.checked) {
-      this.setSticky(item, path);
-    }
-    if (assignIds.length > 0) {
-      await this.assignToFolder(item, state, assignIds, path);
-      return;
-    }
-    // An empty folder cannot exist as a tag, so it lives in UI state until the
-    // first annotation is assigned to it.
-    state.pendingFolderKeys.add(key);
-    this.noteRecent(state, key);
-    this.refresh();
-  }
-
-  private async renameFolder(
-    item: Zotero.Item,
-    state: PanelState,
-    path: FolderPath,
-  ): Promise<void> {
-    const raw = promptText("Rename folder", "Folder name:", path[path.length - 1]);
-    if (raw === null) {
-      return;
-    }
-    const check = validateFolderName(raw);
-    if (!check.ok || check.value === undefined) {
-      this.error(check.error ?? "Invalid folder name.");
-      return;
-    }
-    const target = [...path.slice(0, -1), check.value];
-    const outcome = await this.host.service.mutate(
-      item,
-      "pre-rename",
-      (records, prefix) => renameFolder(records, prefix, path, check.value as string),
-    );
-    if (!outcome.ok) {
-      this.report(outcome);
-      return;
-    }
-    // Carry collapse state onto the new key, so a collapsed folder stays
-    // collapsed instead of springing open under its new name.
-    this.remapState(item, state, path, target);
-    this.refresh();
-  }
-
-  private async deleteFolder(item: Zotero.Item, path: FolderPath): Promise<void> {
-    if (
-      !confirm(
-        "Delete folder",
-        `Remove "${pathKey(path)}" and its subfolders from every annotation on this item? The annotations themselves are not deleted.`,
-      )
-    ) {
-      return;
-    }
-    const state = this.state(item.key);
-    const prefix = pathKey(path);
-    for (const key of [...state.pendingFolderKeys]) {
-      if (key === prefix || key.startsWith(`${prefix}/`)) {
-        state.pendingFolderKeys.delete(key);
-      }
-    }
-    for (const key of [...state.collapsedKeys]) {
-      if (key === prefix || key.startsWith(`${prefix}/`)) {
-        state.collapsedKeys.delete(key);
-      }
-    }
-    const outcome = await this.host.service.mutate(item, "pre-delete", (records, p) =>
-      deleteFolder(records, p, path),
-    );
-    this.report(outcome);
-    this.refresh();
-  }
-
-  /** Remove selected annotations from one folder (used by the reader menu too). */
-  async removeFromFolder(
+  /** Remove annotations from one folder (used by the reader menu too). */
+  removeFromFolder(
     item: Zotero.Item,
     ids: readonly string[],
     path: FolderPath,
   ): Promise<void> {
-    const outcome = await this.host.service.mutate(
-      item,
-      "pre-unassign",
-      (records, prefix) => unassignAnnotations(records, prefix, ids, path),
+    return this.commands.run("Remove from folder", () =>
+      this.commands.removeFromFolder(item, ids, path),
     );
-    this.report(outcome);
-    this.refresh();
-  }
-
-  private report(outcome: { ok: boolean; error?: string; mutationCount: number }): void {
-    if (!outcome.ok) {
-      this.error(outcome.error ?? "The operation could not be completed.");
-    }
-  }
-
-  private error(message: string): void {
-    ztoolkit.notify("Annotation Compositor", message, false);
   }
 }
