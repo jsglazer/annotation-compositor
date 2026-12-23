@@ -37,6 +37,8 @@ import { ANNOTATION_TYPES } from "../core/types.js";
 import type { AnnotationRecord, FolderNode, FolderPath } from "../core/types.js";
 import { formatRowPage, truncateRowText } from "../core/rowLabel.js";
 import type { AnnotationSet } from "../adapters/annotations.js";
+import { DefaultPane } from "../adapters/defaultPane.js";
+import type { PinnableDetails } from "../adapters/defaultPane.js";
 import { itemScopeKey } from "../adapters/itemScope.js";
 import { openPopupMenu } from "../adapters/popupMenu.js";
 import type { PopupMenuItem } from "../adapters/popupMenu.js";
@@ -56,6 +58,7 @@ import type { PanelState } from "./panelState.js";
 import {
   getArrowKeysScroll,
   getNavigateOnClick,
+  getPinGroupsPanel,
   getSelectionColor,
   getTagPrefix,
   getUseCustomSelectionColor,
@@ -152,6 +155,8 @@ export class GroupsPanel {
   private colorFilter = new Set<string>();
   /** Bodies that already carry the keyboard listener. */
   private readonly keyedBodies = new WeakSet<HTMLElement>();
+  /** Opens newly opened PDF tabs on this panel instead of Info. */
+  private readonly defaultPane = new DefaultPane();
   /**
    * Annotation sets loaded during the current refresh pass, by scoped key.
    * Non-null only inside {@link withLoadCache}, so a refresh that paints the
@@ -247,9 +252,17 @@ export class GroupsPanel {
           Zotero.logError(error as Error);
         }
       },
-      onItemChange: ({ item, setEnabled }) => {
+      onItemChange: ({ item, setEnabled, body, paneID }) => {
         try {
-          setEnabled(item.isRegularItem() || item.isAttachment());
+          const enabled = item.isRegularItem() || item.isAttachment();
+          setEnabled(enabled);
+          // After setEnabled: Zotero refuses to pin a section that is hidden.
+          if (enabled && getPinGroupsPanel()) {
+            this.defaultPane.pinOnFirstOpen(
+              body.closest("item-details") as unknown as PinnableDetails | null,
+              paneID,
+            );
+          }
         } catch (error) {
           Zotero.logError(error as Error);
         }

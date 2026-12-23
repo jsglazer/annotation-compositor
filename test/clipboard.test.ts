@@ -9,10 +9,10 @@ describe("clipboard formatting", () => {
     );
   });
 
-  it("puts the comment on its own paragraph", () => {
+  it("puts the comment on the next line", () => {
     expect(
       formatClipboardEntry(annotation("a1", [], { comment: "why it matters" }), {}),
-    ).toBe("text-a1 (Yellow: 1)\n\nwhy it matters");
+    ).toBe("text-a1 (Yellow: 1)\nwhy it matters");
   });
 
   it("uses a custom colour label when one is set", () => {
@@ -21,7 +21,7 @@ describe("clipboard formatting", () => {
     );
   });
 
-  it("joins several annotations in the given order with a blank line", () => {
+  it("joins several annotations in the given order without blank lines", () => {
     const text = formatClipboardEntries(
       [
         annotation("b2", [], { pageLabel: "3" }),
@@ -29,7 +29,18 @@ describe("clipboard formatting", () => {
       ],
       {},
     );
-    expect(text).toBe("text-b2 (Yellow: 3)\n\ntext-a1 (Yellow: 1)");
+    expect(text).toBe("text-b2 (Yellow: 3)\ntext-a1 (Yellow: 1)");
+  });
+
+  it("removes blank lines inside highlights and comments", () => {
+    const text = formatClipboardEntries(
+      [
+        annotation("a1", [], { text: "one\n\ntwo", comment: "\nc1\r\n \r\nc2\n" }),
+        annotation("a2"),
+      ],
+      {},
+    );
+    expect(text).toBe("one\ntwo (Yellow: 1)\nc1\nc2\ntext-a2 (Yellow: 1)");
   });
 
   it("copies nothing for no annotations", () => {

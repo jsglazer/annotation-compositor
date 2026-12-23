@@ -237,7 +237,7 @@ export class PanelCommands {
 
   /**
    * Copy annotations to the clipboard as plain text, in the order given
-   * (on-screen order), separated by a blank line.
+   * (on-screen order), with no blank lines.
    */
   async copyAnnotations(item: Zotero.Item, ids: readonly string[]): Promise<void> {
     const byId = new Map(

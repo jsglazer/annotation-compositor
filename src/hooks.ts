@@ -168,7 +168,8 @@ export async function onStartup(rootURI: string): Promise<void> {
   addon.data.initialized = true;
 
   // Zotero's own "pin a section" feature, applied to our Groups panel so it
-  // is the default item-pane view instead of Info. A single global pref, so
+  // is the default item-pane view instead of Info. This pref reaches the
+  // library tab only; the panel pins itself in PDF tabs (adapters/defaultPane). A single global pref, so
   // this is opt-out (see the "pinGroupsPanel" preference). It must hold the
   // pane ID Zotero registered (namespaced with the plugin ID), not SECTION_ID —
   // the bare ID matches no pane, so Zotero just cleared the pin again.
