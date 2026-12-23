@@ -12,7 +12,7 @@ Group membership is stored as ordinary Zotero tags under a configurable prefix (
 - **Sync-native.** Group tags travel through ordinary Zotero sync; there is no separate store to keep in step.
 - **Never out of date.** The tree is parsed from the tags at render time, so it cannot drift away from the annotations it describes.
 
-Group tags are **manual (type 0)** tags by default, so they survive Zotero's _Delete Automatic Tags in This Library_ command; a preference can switch the library to automatic (type 1) tags instead, which keeps them out of the tag selector. Switching the preference only affects newly-written tags; existing group tags keep the type they were written with.
+Group tags are **automatic (type 1)** tags by default. Zotero's _Delete Automatic Tags in This Library_ command removes automatic tags in bulk, group tags included; a preference can switch to manual (type 0) tags, which that command ignores. Switching the preference only affects newly-written tags; existing group tags keep the type they were written with.
 
 ## Features
 
@@ -61,7 +61,7 @@ The path separator `/` is reserved, so a folder name may not contain it. Names a
 | Preference                                              | Default                      | What it does                                                                                                 |
 | ------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `tagPrefix`                                             | `grp`                        | Namespace for group tags. Changing it runs a confirm-gated, snapshot-backed migration                        |
-| `tagType`                                               | `0` (manual)                 | Manual or automatic tags for group membership                                                                |
+| `tagType`                                               | `1` (automatic)              | Manual or automatic tags for group membership                                                                |
 | `navigateOnClick`                                       | `true`                       | Clicking an annotation row scrolls the reader to it                                                          |
 | `arrowKeysScroll`                                       | `false`                      | ↑/↓ scroll the panel instead of stepping to the previous/next annotation                                     |
 | `persistStickyGroup`                                    | `true`                       | Remember each item's pinned folder across sessions                                                           |
