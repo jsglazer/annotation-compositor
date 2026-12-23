@@ -17,7 +17,7 @@ export const NOTIFIER_MARKER = "annotationCompositor";
 export interface TagWriteContext {
   /** Live annotation items, keyed as in the diff. */
   readonly itemsByKey: ReadonlyMap<string, Zotero.Item>;
-  /** 0 = manual (default), 1 = automatic. Never hard-coded at call sites. */
+  /** 0 = manual, 1 = automatic (the shipped default). Never hard-coded at call sites. */
   readonly tagType: TagType;
   /** Re-entrancy guard shared with the notifier listener. */
   readonly guard: NotifierLoopGuard;

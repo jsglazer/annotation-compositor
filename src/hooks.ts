@@ -196,7 +196,7 @@ export async function onStartup(rootURI: string): Promise<void> {
       [
         "Folder membership is stored as tags on your annotations.",
         "",
-        'Zotero\'s "Delete Automatic Tags in This Library" command can remove tags in bulk. Group tags are stored as MANUAL tags by default, which that command does not touch; if you switch them to automatic tags, keep snapshots in mind.',
+        'Zotero\'s "Delete Automatic Tags in This Library" command removes automatic tags in bulk. Group tags are stored as AUTOMATIC tags by default, so that command would remove them too. To protect them, switch to manual tags in Settings → Annotation Compositor; this affects newly written tags only.',
         "",
         "A snapshot is written before every change, and “Restore previous grouping…” (Settings → Annotation Compositor) can put the structure back.",
       ].join("\n"),

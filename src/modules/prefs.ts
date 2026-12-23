@@ -115,9 +115,9 @@ export function setTagPrefix(prefix: string): void {
 }
 
 /**
- * Group tags are MANUAL (type 0) by default, which Zotero's "Delete Automatic
- * Tags in This Library" does not touch; the pref can switch them to AUTOMATIC
- * (type 1).
+ * Group tags are AUTOMATIC (type 1) by default (see `addon/prefs.js`), which
+ * Zotero's "Delete Automatic Tags in This Library" removes in bulk; the pref
+ * can switch them to MANUAL (type 0), which that command ignores.
  */
 export function getTagType(): TagType {
   const value = Zotero.Prefs.get(PREF_KEYS.tagType, true);
