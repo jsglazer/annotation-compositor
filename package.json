@@ -1,6 +1,6 @@
 {
   "name": "annotation-compositor",
-  "version": "1.0.18",
+  "version": "1.0.19",
   "description": "Zotero plugin adding a folder/subfolder organisation layer over the annotations of a single item, with multi-membership, colour rules, sticky groups and templated export.",
   "config": {
     "addonName": "Annotation Compositor",
@@ -31,6 +31,7 @@
   },
   "homepage": "https://github.com/jsglazer/annotation-compositor",
   "dependencies": {
+    "liquidjs": "^10.31.1",
     "zotero-plugin-toolkit": "^7.0.0"
   },
   "devDependencies": {

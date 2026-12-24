@@ -1,75 +1,112 @@
 import { describe, expect, it } from "vitest";
-import { TemplateError, parseTemplate, renderTemplate } from "../src/core/template.js";
+import { TemplateError, renderTemplate } from "../src/core/template.js";
 import { HTML_PRESET, MARKDOWN_PRESET } from "../src/core/defaultTemplates.js";
 import { buildExportContext } from "../src/core/exportModel.js";
 import { PREFIX, annotation, sampleAnnotations } from "./fixtures.js";
 
-describe("mustache subset", () => {
-  it("substitutes {{var}} with HTML escaping", () => {
-    expect(renderTemplate("Hi {{name}}", { name: "<b>&x</b>" })).toBe(
-      "Hi &lt;b&gt;&amp;x&lt;/b&gt;",
+describe("liquid engine", () => {
+  it("escapes only through the filters", () => {
+    const context = { v: "<b> & 50%_{x}" };
+    expect(renderTemplate("{{ v }}", context)).toBe("<b> & 50%_{x}");
+    expect(renderTemplate("{{ v | html }}", context)).toBe("&lt;b&gt; &amp; 50%_{x}");
+    expect(renderTemplate("{{ v | tex }}", context)).toBe(
+      "\\textless{}b\\textgreater{} \\& 50\\%\\_\\{x\\}",
     );
   });
 
-  it("renders {{{var}}} and {{&var}} raw", () => {
-    expect(renderTemplate("{{{a}}}|{{&a}}", { a: "<i>" })).toBe("<i>|<i>");
+  it("renders missing values as empty, filtered or not", () => {
+    expect(renderTemplate("[{{ no }}{{ no | tex }}{{ no | html }}]", {})).toBe("[]");
   });
 
-  it("renders missing values as empty", () => {
-    expect(renderTemplate("[{{nope}}]", {})).toBe("[]");
-  });
-
-  it("iterates {{#section}} over arrays with the implicit iterator", () => {
-    expect(renderTemplate("{{#xs}}<{{.}}>{{/xs}}", { xs: ["a", "b"] })).toBe("<a><b>");
-  });
-
-  it("renders {{#section}} once for a truthy non-array and pushes its context", () => {
-    expect(renderTemplate("{{#o}}{{v}}{{/o}}", { o: { v: 7 } })).toBe("7");
-    expect(renderTemplate("{{#o}}x{{/o}}", { o: false })).toBe("");
-    expect(renderTemplate("{{#o}}x{{/o}}", { o: [] })).toBe("");
-  });
-
-  it("renders {{^inverted}} for falsy, empty-string and empty-array values", () => {
-    expect(renderTemplate("{{^a}}none{{/a}}", { a: [] })).toBe("none");
-    expect(renderTemplate("{{^a}}none{{/a}}", { a: "" })).toBe("none");
-    expect(renderTemplate("{{^a}}none{{/a}}", { a: 0 })).toBe("");
-    expect(renderTemplate("{{^a}}none{{/a}}", { a: ["x"] })).toBe("");
-  });
-
-  it("drops comments and resolves dotted names up the context stack", () => {
-    expect(renderTemplate("{{! ignored }}{{a.b.c}}", { a: { b: { c: "deep" } } })).toBe(
-      "deep",
+  it("never re-parses Liquid syntax found in a value", () => {
+    expect(renderTemplate("{{ v }}", { v: "{{ title }}{% if %}" })).toBe(
+      "{{ title }}{% if %}",
     );
-    expect(renderTemplate("{{#xs}}{{outer}}{{/xs}}", { outer: "O", xs: [1] })).toBe("O");
   });
 
-  it("traverses subfolders through a self-referencing partial", () => {
-    const tree = {
-      folders: [
-        { name: "A", folders: [{ name: "A1", folders: [{ name: "A1a", folders: [] }] }] },
-      ],
-    };
-    const out = renderTemplate("{{>folder}}", tree, {
-      partials: { folder: "{{#folders}}[{{name}}{{>folder}}]{{/folders}}" },
-    });
+  it("supports if, unless and forloop.first / forloop.last", () => {
+    const out = renderTemplate(
+      "{% for x in xs %}{% unless forloop.first %}, {% endunless %}{{ x }}{% if forloop.last %}.{% endif %}{% endfor %}",
+      { xs: ["a", "b", "c"] },
+    );
+    expect(out).toBe("a, b, c.");
+  });
+
+  it("recurses through a partial that renders itself", () => {
+    const tree = { name: "A", folders: [{ name: "A1", folders: [{ name: "A1a" }] }] };
+    const out = renderTemplate(
+      "{% render '_f', folder: root %}",
+      { root: tree },
+      {
+        partials: {
+          _f: "[{{ folder.name }}{% for f in folder.folders %}{% render '_f', folder: f %}{% endfor %}]",
+        },
+      },
+    );
     expect(out).toBe("[A[A1[A1a]]]");
   });
 
-  it("caps runaway recursion instead of hanging", () => {
+  it("reports endless recursion instead of hanging", () => {
     expect(() =>
-      renderTemplate(
-        "{{>self}}",
-        { x: 1 },
-        { partials: { self: "{{>self}}" }, maxDepth: 20 },
-      ),
+      renderTemplate("{% render 'a' %}", {}, { partials: { a: "{% render 'a' %}" } }),
+    ).toThrow(/keeps rendering itself/);
+  });
+
+  it("reports an absurd loop instead of running it", () => {
+    expect(() =>
+      renderTemplate("{% for i in (1..999999999) %}x{% endfor %}", {}),
     ).toThrow(TemplateError);
   });
 
-  it("rejects mismatched and unclosed sections", () => {
-    expect(() => parseTemplate("{{#a}}x{{/b}}")).toThrow(TemplateError);
-    expect(() => parseTemplate("{{#a}}x")).toThrow(TemplateError);
+  it.each([
+    ["an unclosed block", "{% if a %}x"],
+    ["a misspelt filter", "{{ a | texx }}"],
+    ["a missing partial", "{% render 'nope' %}"],
+    ["entry on something that is no annotation", "{{ 'x' | entry }}"],
+  ])("reports %s as a TemplateError", (_what, template) => {
+    expect(() => renderTemplate(template, { a: 1 })).toThrow(TemplateError);
+  });
+});
+
+describe("templates over the export model", () => {
+  const RED = "#ff6666";
+  const context = buildExportContext(
+    [
+      annotation("a", ["grp/A"], { text: "R&D", pageLabel: "3" }),
+      annotation("b", ["grp/A"], { text: "two", pageLabel: "4", color: RED }),
+      annotation("c", ["grp/B"], { text: "three", pageLabel: "3" }),
+    ],
+    PREFIX,
+    { selectedPaths: [["A"], ["B"]], title: "Doc" },
+  );
+
+  it("entry applies the entry format and the output's escaping", () => {
+    const template = "{{ folders[0].annotations[0] | entry }}";
+    const entryFormat = "\\textbf{{text}} p. {page}";
+    expect(renderTemplate(template, context, { entryFormat, escape: "tex" })).toBe(
+      "\\textbf{R\\&D} p. 3",
+    );
+    expect(renderTemplate(template, context, { entryFormat: "{text}" })).toBe("R&D");
   });
 
+  it("group_by groups annotations by any property", () => {
+    const out = renderTemplate(
+      "{% assign groups = folders[0].annotations | group_by: 'colorLabel' %}{% for g in groups %}{{ g.name }}={{ g.items.size }};{% endfor %}",
+      context,
+    );
+    expect(out).toBe("Yellow=1;Red=1;");
+  });
+
+  it("puts a page break before every folder but the first", () => {
+    const out = renderTemplate(
+      "{% for f in folders %}{% if forloop.first == false %}\\newpage {% endif %}{{ f.name }} {% endfor %}",
+      context,
+    );
+    expect(out).toBe("A \\newpage B ");
+  });
+});
+
+describe("shipped Markdown preset", () => {
   it("renders the shipped Markdown preset in annotationSortIndex order", () => {
     const annotations = [
       annotation("z", ["grp/A"], { sortIndex: "00005|000000|00000", text: "second" }),
@@ -81,9 +118,7 @@ describe("mustache subset", () => {
       includeSubfolders: true,
       title: "Doc",
     });
-    const out = renderTemplate(MARKDOWN_PRESET.template, context, {
-      partials: MARKDOWN_PRESET.partials,
-    });
+    const out = renderTemplate(MARKDOWN_PRESET.template, context);
     expect(out.indexOf("first")).toBeLessThan(out.indexOf("second"));
     expect(out).toContain("### A/B");
     expect(out).toContain("child");
@@ -95,12 +130,8 @@ describe("mustache subset", () => {
       selectedPaths: [["Methods"], ["Results"]],
       includeUngrouped: true,
     });
-    const once = renderTemplate(MARKDOWN_PRESET.template, context, {
-      partials: MARKDOWN_PRESET.partials,
-    });
-    const twice = renderTemplate(MARKDOWN_PRESET.template, context, {
-      partials: MARKDOWN_PRESET.partials,
-    });
+    const once = renderTemplate(MARKDOWN_PRESET.template, context);
+    const twice = renderTemplate(MARKDOWN_PRESET.template, context);
     expect(once).toBe(twice);
   });
 });
@@ -118,7 +149,7 @@ describe("shipped presets carry annotation comments", () => {
         selectedPaths: [["A"]],
         includeUngrouped: true,
       }),
-      { partials: preset.partials },
+      { escape: preset.escape },
     );
 
   it("emits comments for grouped AND ungrouped annotations (markdown)", () => {

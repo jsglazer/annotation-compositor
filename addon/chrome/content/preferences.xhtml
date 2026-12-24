@@ -1,7 +1,7 @@
 <linkset>
   <html:link rel="localization" href="__addonRef__-preferences.ftl" />
 </linkset>
-<groupbox>
+<groupbox onload="Zotero.__addonInstance__.hooks.onPrefsLoad(document)">
   <label><html:h2 data-l10n-id="pref-title"></html:h2></label>
 
   <!-- __buildVersion__ is substituted from package.json at build time, so the
@@ -137,6 +137,41 @@
       </menupopup>
     </menulist>
   </hbox>
+
+  <hbox align="center">
+    <html:label
+      for="annotationcompositor-pref-templatesFolder"
+      data-l10n-id="pref-templates-folder-label"
+    ></html:label>
+    <html:input
+      type="text"
+      id="annotationcompositor-pref-templatesFolder"
+      style="flex: 1; min-width: 20em"
+      readonly="readonly"
+      preference="__prefsPrefix__.templatesFolder"
+    ></html:input>
+  </hbox>
+  <hbox align="center">
+    <button
+      data-l10n-id="pref-templates-folder-choose"
+      oncommand="
+        Zotero.__addonInstance__.hooks.onTemplatesFolderCommand('choose', document)
+      "
+    />
+    <button
+      data-l10n-id="pref-templates-folder-open"
+      oncommand="
+        Zotero.__addonInstance__.hooks.onTemplatesFolderCommand('open', document)
+      "
+    />
+    <button
+      data-l10n-id="pref-templates-folder-clear"
+      oncommand="
+        Zotero.__addonInstance__.hooks.onTemplatesFolderCommand('clear', document)
+      "
+    />
+  </hbox>
+  <description data-l10n-id="pref-templates-folder-description"></description>
 
   <hbox align="center">
     <html:label

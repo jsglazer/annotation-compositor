@@ -42,6 +42,8 @@ export const PREF_KEYS = {
   labelFilter: `${BRANCH}.labelFilter`,
   texPageBreak: `${BRANCH}.texPageBreak`,
   texPreamble: `${BRANCH}.texPreamble`,
+  // Local only, never synced: the same folder has a different path per machine.
+  templatesFolder: `${BRANCH}.templatesFolder`,
   // Local only, never synced: when a synced pref last changed without the
   // change having reached the settings note yet (0 = nothing pending).
   syncPendingSince: `${BRANCH}.syncPendingSince`,
@@ -54,8 +56,9 @@ export const DEFAULT_HTTP_SERVER_PORT = 23119;
 /**
  * The prefs that travel between machines via Zotero's synced settings.
  *
- * Deliberately excluded: `stickyGroups` (a local working state, not a setting)
- * and `warningAcknowledged` (a per-install first-run notice).
+ * Deliberately excluded: `stickyGroups` (a local working state, not a setting),
+ * `warningAcknowledged` (a per-install first-run notice) and `templatesFolder`
+ * (a path on this machine).
  */
 export const SYNCED_PREF_KEYS = [
   PREF_KEYS.tagPrefix,
@@ -219,6 +222,16 @@ export function getTemplateId(): string {
 
 export function setTemplateId(id: string): void {
   Zotero.Prefs.set(PREF_KEYS.templateId, id, true);
+}
+
+/** Folder holding the user's own `.liquid` templates; `null` until one is picked. */
+export function getTemplatesFolder(): string | null {
+  const folder = readString(PREF_KEYS.templatesFolder, "");
+  return folder.length > 0 ? folder : null;
+}
+
+export function setTemplatesFolder(folder: string): void {
+  Zotero.Prefs.set(PREF_KEYS.templatesFolder, folder, true);
 }
 
 export function getIncludeSubfolders(): boolean {

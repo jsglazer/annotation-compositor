@@ -8,7 +8,6 @@ import {
   TEX_PRESET,
 } from "../src/core/defaultTemplates.js";
 import type { TemplatePreset } from "../src/core/defaultTemplates.js";
-import { escaperFor } from "../src/core/entryFormat.js";
 import type { LabelFilter } from "../src/core/entryFormat.js";
 import { buildExportContext } from "../src/core/exportModel.js";
 import { renderPreamble } from "../src/core/texPreamble.js";
@@ -34,14 +33,13 @@ function render(
     includeUngrouped: true,
     title: "Doc_1",
     colorLabels: { Yellow: "Definition" },
-    entryEscape: preset.escape,
     ...options,
   });
   const preamble = preset.standaloneTex === true ? renderPreamble("", "Doc_1") : "";
   return renderTemplate(
     preset.template,
     { ...context, preamble },
-    { partials: preset.partials, escape: escaperFor(preset.escape) },
+    { entryFormat: options.entryFormat, escape: preset.escape },
   );
 }
 

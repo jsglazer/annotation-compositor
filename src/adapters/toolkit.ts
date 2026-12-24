@@ -82,6 +82,12 @@ export class CompositorToolkit {
     return typeof result === "string" ? result : false;
   }
 
+  /** Ask the user for a folder. Returns `false` when cancelled. */
+  async pickFolder(title: string): Promise<string | false> {
+    const result = await new FilePickerHelper(title, "folder").open();
+    return typeof result === "string" ? result : false;
+  }
+
   /** Transient progress/notification popup. */
   notify(header: string, body: string, success = true): void {
     new ProgressWindowHelper(header, { closeOtherProgressWindows: true })

@@ -23,10 +23,16 @@ import {
   migrateItemColorRules,
   migratePersistedStickyGroups,
   setPersistedStickyGroups,
+  setTemplatesFolder,
   setWarningAcknowledged,
 } from "./modules/prefs.js";
 import { SettingsSync } from "./modules/settingsSync.js";
-import { reportFailure } from "./modules/safeRun.js";
+import { reportFailure, safeRun } from "./modules/safeRun.js";
+import {
+  chooseTemplatesFolder,
+  fillTemplateMenu,
+  openTemplatesFolder,
+} from "./modules/templateService.js";
 
 let addon: Addon | null = null;
 let settingsSync: SettingsSync | null = null;
@@ -287,6 +293,31 @@ export async function onRestoreFromPrefs(): Promise<void> {
     reportFailure("Restore grouping", error);
     addon.panel.refresh();
   }
+}
+
+/** The settings pane opened: add the user's own templates to the template list. */
+export function onPrefsLoad(doc: Document): Promise<void> {
+  return safeRun(() => fillTemplateMenu(doc), { what: "Listing your templates" });
+}
+
+/** The templates-folder buttons in the settings pane. */
+export function onTemplatesFolderCommand(
+  command: "choose" | "open" | "clear",
+  doc: Document,
+): Promise<void> {
+  return safeRun(
+    async () => {
+      if (command === "choose") {
+        await chooseTemplatesFolder();
+      } else if (command === "open") {
+        await openTemplatesFolder();
+      } else {
+        setTemplatesFolder("");
+      }
+      await fillTemplateMenu(doc);
+    },
+    { what: "Changing the templates folder" },
+  );
 }
 
 /** Exposed for the "expand a stored folder key" path in tests and the console. */

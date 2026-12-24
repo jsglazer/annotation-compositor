@@ -16,6 +16,7 @@ declare namespace _ZoteroTypes {
       "libraryColorRules": string;
       "itemColorRules": string;
       "templateId": string;
+      "templatesFolder": string;
       "includeSubfolders": boolean;
       "includeUngrouped": boolean;
       "warningAcknowledged": boolean;

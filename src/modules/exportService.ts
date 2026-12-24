@@ -2,21 +2,24 @@
  * Template-driven export of selected folders to clipboard or file.
  *
  * The rendering is pure (`core/exportModel.ts` + `core/template.ts`); this
- * module only gathers choices and delivers the result. The only file it writes
- * is the path the user picked in the file picker.
+ * module only gathers choices and delivers the result. The only files it writes
+ * are the export itself, at the path the user picked in the file picker, and a
+ * copy of a built-in template in the user's templates folder when asked.
  */
 import { buildExportContext } from "../core/exportModel.js";
 import { renderTemplate, TemplateError } from "../core/template.js";
-import { TEMPLATE_PRESETS, findPreset } from "../core/defaultTemplates.js";
-import { escaperFor } from "../core/entryFormat.js";
+import { MARKDOWN_PRESET, TEMPLATE_PRESETS } from "../core/defaultTemplates.js";
 import { renderPreamble } from "../core/texPreamble.js";
-import type { TemplatePreset } from "../core/defaultTemplates.js";
+import type { ExportTemplate } from "../core/defaultTemplates.js";
+import { describeTemplate } from "../core/userTemplates.js";
 import type { FolderPath } from "../core/types.js";
 import { confirm, select } from "../adapters/dialogs.js";
 import { getCitationKey } from "../adapters/citation.js";
 import { getCustomColorLabels } from "../adapters/colorLabels.js";
 import type { GroupService } from "./groupService.js";
 import { groupPaths } from "../core/path.js";
+import { reportFailure } from "./safeRun.js";
+import { copyPreset, loadTemplates } from "./templateService.js";
 import {
   getEntryFormat,
   getLabelFilter,
@@ -42,6 +45,60 @@ function exportTitle(item: Zotero.Item): string {
   return getCitationKey(citableItem(item)) ?? item.getDisplayTitle();
 }
 
+interface ChosenTemplate {
+  readonly template: ExportTemplate;
+  readonly partials: Readonly<Record<string, string>>;
+}
+
+/** Let the user copy a built-in into their templates folder. */
+async function copyBuiltIn(): Promise<void> {
+  const index = select(
+    "Copy a built-in template",
+    "Copy to your templates folder:",
+    TEMPLATE_PRESETS.map((preset) => preset.label),
+  );
+  if (index === null) {
+    return;
+  }
+  try {
+    const name = await copyPreset(TEMPLATE_PRESETS[index]);
+    if (name !== null) {
+      ztoolkit.notify("Annotation Compositor", `Copied to ${name}.`);
+    }
+  } catch (error) {
+    reportFailure("Copying the template", error);
+  }
+}
+
+/**
+ * Ask which template to use. The folder is read each time the list is shown, so
+ * a copy just made is in it. The default from Settings is listed first, which
+ * makes it the dialog's pre-selected choice.
+ */
+async function chooseTemplate(): Promise<ChosenTemplate | null> {
+  for (;;) {
+    const { templates, partials } = await loadTemplates();
+    const preferredId = getTemplateId();
+    const preferred =
+      templates.find((template) => template.id === preferredId) ?? MARKDOWN_PRESET;
+    const ordered = [
+      preferred,
+      ...templates.filter((template) => template.id !== preferred.id),
+    ];
+    const index = select("Export annotations", "Template:", [
+      ...ordered.map(describeTemplate),
+      "Copy a built-in template to my folder…",
+    ]);
+    if (index === null) {
+      return null;
+    }
+    if (index < ordered.length) {
+      return { template: ordered[index], partials };
+    }
+    await copyBuiltIn();
+  }
+}
+
 export class ExportService {
   constructor(private readonly service: GroupService) {}
 
@@ -49,29 +106,29 @@ export class ExportService {
   async render(
     item: Zotero.Item,
     selectedPaths: readonly FolderPath[],
-    preset: TemplatePreset,
+    { template, partials }: ChosenTemplate,
     includeSubfolders: boolean,
     includeUngrouped = false,
   ): Promise<string> {
     const colorLabels = await getCustomColorLabels();
     const title = exportTitle(item);
+    const entryFormat = getEntryFormat();
     const context = buildExportContext(this.service.load(item).records, getTagPrefix(), {
       selectedPaths,
       includeSubfolders,
       includeUngrouped,
       title,
       colorLabels,
-      entryFormat: getEntryFormat(),
-      entryEscape: preset.escape,
+      entryFormat,
       labelFilter: getLabelFilter(),
       pageBreak: getTexPageBreak(),
     });
     const preamble =
-      preset.standaloneTex === true ? renderPreamble(getTexPreamble(), title) : "";
+      template.standaloneTex === true ? renderPreamble(getTexPreamble(), title) : "";
     return renderTemplate(
-      preset.template,
+      template.template,
       { ...context, preamble },
-      { partials: preset.partials, escape: escaperFor(preset.escape) },
+      { partials, entryFormat, escape: template.escape },
     );
   }
 
@@ -95,23 +152,12 @@ export class ExportService {
       ztoolkit.notify("Annotation Compositor", "Nothing to export.", false);
       return;
     }
-    // The default template from Settings is listed first, so it is the
-    // dialog's pre-selected choice.
-    const preferred = findPreset(getTemplateId());
-    const ordered = [
-      preferred,
-      ...TEMPLATE_PRESETS.filter((preset) => preset.id !== preferred.id),
-    ];
-    const presetIndex = select(
-      "Export annotations",
-      "Template:",
-      ordered.map((preset) => preset.label),
-    );
-    if (presetIndex === null) {
+    const chosen = await chooseTemplate();
+    if (chosen === null) {
       return;
     }
-    const preset = ordered[presetIndex] ?? preferred;
-    setTemplateId(preset.id);
+    const { template } = chosen;
+    setTemplateId(template.id);
 
     // Questions that cannot change the result are not asked: there are no
     // subfolders to include when nothing but Ungrouped is being exported, and
@@ -140,7 +186,7 @@ export class ExportService {
       output = await this.render(
         item,
         selectedPaths,
-        preset,
+        chosen,
         includeSubfolders,
         includeUngrouped,
       );
@@ -152,7 +198,7 @@ export class ExportService {
       }
       const message =
         error instanceof TemplateError
-          ? error.message
+          ? `Template “${template.label}”: ${error.message}`
           : `The export failed: ${error instanceof Error ? error.message : String(error)}`;
       ztoolkit.notify("Annotation Compositor", message, false);
       return;
@@ -167,7 +213,7 @@ export class ExportService {
       return;
     }
     if (destination === 1) {
-      if (preset.escape === "html") {
+      if (template.escape === "html") {
         ztoolkit.copyHTML(output, output);
       } else {
         ztoolkit.copyText(output);
@@ -176,9 +222,9 @@ export class ExportService {
       return;
     }
 
-    const suggestion = `${item.getDisplayTitle().replace(/[^\w\- ]+/g, "")}.${preset.extension}`;
+    const suggestion = `${item.getDisplayTitle().replace(/[^\w\- ]+/g, "")}.${template.extension}`;
     const path = await ztoolkit.pickSaveFile("Export annotations", suggestion, [
-      [preset.label, `*.${preset.extension}`],
+      [template.label, `*.${template.extension}`],
     ]);
     if (path === false) {
       return;

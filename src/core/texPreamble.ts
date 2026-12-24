@@ -2,8 +2,8 @@
  * The LaTeX preamble ("frontmatter") of a TeX export. Pure: no globals, no I/O.
  *
  * The preamble is a preference the user edits. It is NOT run through the
- * Mustache renderer — LaTeX is full of `{{` and `}}}`, which would collide with
- * Mustache tags — so it takes Pandoc-style `$title$` placeholders instead.
+ * Liquid renderer — LaTeX is full of `{{` and `{%`, which would collide with
+ * Liquid tags — so it takes Pandoc-style `$title$` placeholders instead.
  */
 import { escapeTex } from "./entryFormat.js";
 

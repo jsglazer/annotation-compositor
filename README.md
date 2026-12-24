@@ -32,8 +32,8 @@ Group tags are **automatic (type 1)** tags by default. Zotero's _Delete Automati
 - **Colour rules** — map an annotation colour to one or more folders, library-wide with optional per-item overrides. Rules fire at creation time only and are purely additive
 - **Sticky group** — pin a folder to an item so that item's new annotations join it automatically; the pinned folder is marked 📌 in the tree, the new-folder dialog can pin as it creates, and the pin is optionally persisted across sessions
 - **Settings sync** — preferences ride along with your Zotero account in a tagged standalone note (“Annotation Compositor settings”, tag `_annotation-compositor-settings`) in My Library, so a second machine picks up your prefix, templates and colours through ordinary Zotero sync. On the first machine the note is created about a minute after startup, giving Zotero's own startup sync time to bring down an existing note first; if two machines ever create one each, the newest wins and the other goes to the Trash. Leave the note in place. Pinned folders stay local, as working state rather than a setting. A change made just before quitting Zotero is kept: it is pushed on quit, and if that push does not finish, the next startup pushes it instead of adopting the older note. (Zotero's synced-settings store is not usable for this: its server rejects unknown keys and fails the whole sync, which is what 1.0.8 and earlier ran into. 1.0.9 removes the leftover key automatically.)
-- **Templated export** — Mustache-subset templates (`{{var}}`, `{{#section}}`, `{{^inverted}}`, self-referencing partials for subfolder traversal) with five presets: **Markdown**, **Markdown — Group > Label**, **HTML**, **TeX (LaTeX)** and **TeX (LaTeX) — Group > Label**. The _Group > Label_ presets split each folder's annotations under one heading per colour label (e.g. _Methods → Definition_, _Methods → Key point_). Include-subfolders and include-ungrouped toggles (only asked when they would change the result, so an item whose annotations are all still Ungrouped exports straight away), ordering by `annotationSortIndex`, defaulting to file (clipboard is the other option); the default template from Settings is pre-selected in the export dialog. The document title uses the item's Better BibTeX citation key when one is available, falling back to its display title. **⤓** exports the selected folders (all of them when none is selected); **⇊ Export all** exports every folder with its subfolders plus Ungrouped, without any questions
-- **Customisable entry format** — one format line (Settings → Annotation Compositor → _Entry format_) decides how every annotation is written in every preset. Placeholders: `{text}`, `{page}`, `{label}`, `{comment}`, `{type}`, `{color}`, `{author}`, `{date}`, `{tags}`, `{index}`. `{label, page}` joins whichever of those values are non-empty with the separator you write; `[ … ]` marks an optional part that is dropped when its placeholders are empty (`\[` / `\]` for literal brackets). Examples: `{page} - {text}` → `25 - hypothesis are critical`; `{text} ({page})`; `{label, page} - {text}` → `Yellow, 25 - hypothesis are critical`. The default, `{text} ({label}[: {page}])`, gives the same `{text} (Color: page)` line as double-click copy. Values are escaped for the output (HTML, TeX) while the format's own text is written as typed, so TeX markup such as `\textbf{{label}}: {text}` works. When the format contains `{comment}`, templates stop adding their own comment line
+- **Templated export** — templates are written in [Liquid](https://liquidjs.com/) (from 1.0.19; earlier versions used Mustache, which is no longer supported). Five are built in: **Markdown**, **Markdown — Group > Label**, **HTML**, **TeX (LaTeX)** and **TeX (LaTeX) — Group > Label**; add your own in a [templates folder](#your-own-templates). The _Group > Label_ templates split each folder's annotations under one heading per colour label (e.g. _Methods → Definition_, _Methods → Key point_). Include-subfolders and include-ungrouped toggles (only asked when they would change the result, so an item whose annotations are all still Ungrouped exports straight away), ordering by `annotationSortIndex`, defaulting to file (clipboard is the other option); the default template from Settings is pre-selected in the export dialog, which also says whether each template is built in or from your folder. The document title uses the item's Better BibTeX citation key when one is available, falling back to its display title. **⤓** exports the selected folders (all of them when none is selected); **⇊ Export all** exports every folder with its subfolders plus Ungrouped, asking only for the template and the destination
+- **Customisable entry format** — one format line (Settings → Annotation Compositor → _Entry format_) decides how every annotation is written in every built-in template, and wherever your own templates use the `entry` filter. Placeholders: `{text}`, `{page}`, `{label}`, `{comment}`, `{type}`, `{color}`, `{author}`, `{date}`, `{tags}`, `{index}`. `{label, page}` joins whichever of those values are non-empty with the separator you write; `[ … ]` marks an optional part that is dropped when its placeholders are empty (`\[` / `\]` for literal brackets). Examples: `{page} - {text}` → `25 - hypothesis are critical`; `{text} ({page})`; `{label, page} - {text}` → `Yellow, 25 - hypothesis are critical`. The default, `{text} ({label}[: {page}])`, gives the same `{text} (Color: page)` line as double-click copy. Values are escaped for the output (HTML, TeX) while the format's own text is written as typed, so TeX markup such as `\textbf{{label}}: {text}` works. When the format contains `{comment}`, templates stop adding their own comment line
 - **Colour-label filter** — _Only include_ or _Exclude_ a comma-separated list of colour labels (e.g. `Definition, Yellow`) in every export. A label matches the custom [Enhanced Notes](https://github.com/jsglazer/enhanced-notes) name or the built-in colour name, ignoring case
 - **TeX export** — a standalone, compilable LaTeX document: the preamble from Settings, then `\begin{document}`, the title, one `\section*` per top-level folder (`\subsection*` for subfolders; colour labels one level down in the _Group > Label_ preset), `itemize` lists of entries with comments as nested italic items, and `\end{document}`. All annotation text, labels and folder names are TeX-escaped. The preamble is editable in Settings; the shipped default is a Pandoc-style `Pre.tex` (`article`, 12pt, letterpaper, 0.75in geometry, fancyhdr header with the title and footer with _page X of Y_ and a date/time stamp). `$title$` in the preamble becomes the item's title, and a preamble without a `\documentclass` line (such as a Pandoc `-H` header file) gets `\documentclass[12pt,letterpaper]{article}` added. An option starts every top-level group, and Ungrouped, on a new page
 - **Snapshots** — a rolling JSON snapshot is written before every group-tag write, to `<Zotero data directory>/annotation-compositor/snapshots/<libraryID>_<itemKey>/`. The last 20 snapshots before your own changes are kept per item, and the last 10 taken before automatic filing (colour rules, sticky folder) are kept separately, so a reading session of auto-filed highlights never pushes out the snapshot from before a mistake. Restoring after a tag-prefix change restores under the current prefix. **Restore previous grouping…** (Settings → Annotation Compositor) shows a diff preview before it writes, and is the undo path. It acts on the item whose PDF is open in the current reader tab, or the item selected in your library
@@ -56,6 +56,72 @@ If a folder operation, export or automatic filing fails (a full disk, a locked d
 
 The path separator `/` is reserved, so a folder name may not contain it. Names are trimmed, case-sensitive, may not be empty, and folders nest at most four levels below the prefix. There is no escaping scheme — tags stay readable in Zotero's own tag UI.
 
+## Your own templates
+
+Pick a folder in Settings → Annotation Compositor → _Templates folder_ (inside an Obsidian vault works well). Until you do, only the built-in templates are offered. The quickest start is the last row of the export dialog, _Copy a built-in template to my folder…_, which writes an editable copy and never overwrites a file. _Open templates folder_ in Settings shows the folder. The files are read again at every export, so an edit applies straight away. If the folder itself goes missing it is created again, as long as its parent folder exists. The folder is set separately on each computer.
+
+The file name says what a template produces:
+
+| File name                           | Output                                                               | `entry` escapes for       |
+| ----------------------------------- | -------------------------------------------------------------------- | ------------------------- |
+| `Notes.md.liquid` or `Notes.liquid` | Markdown                                                             | nothing                   |
+| `Page.html.liquid`                  | HTML                                                                 | HTML                      |
+| `Handout.tex.liquid`                | LaTeX, with the preamble from Settings available as `{{ preamble }}` | LaTeX                     |
+| `_row.md.liquid`                    | A partial for other templates; not offered for export                | the template that uses it |
+
+A minimal template:
+
+```liquid
+# {{ title }}
+
+{% for folder in folders %}
+## {{ folder.path }}
+{% for annotation in folder.annotations %}
+- {{ annotation | entry }}
+{%- endfor %}
+{% endfor %}
+```
+
+**Filters.** All [standard Liquid filters](https://liquidjs.com/filters/overview.html) work, plus three: `entry` writes an annotation through your entry format, `tex` escapes a value for LaTeX, and `html` escapes one for HTML. Nothing else is escaped for you, so write `{{ folder.path | tex }}` in a TeX template.
+
+**Data.** `title`, `folders`, `ungrouped`, `ungroupedLabelGroups`, `hasFolders`, `hasUngrouped`, `pageBreak` (the Settings option), `totalCount` and, in TeX, `preamble`.
+
+- A folder has `name`, `path`, `depth`, `count`, `totalCount`, `annotations`, `labelGroups`, `folders` (its direct subfolders), `descendants` (every folder below it, as one flat list), `hasAnnotations` and `hasFolders`.
+- A label group has `label`, `color`, `count` and `annotations`.
+- An annotation has `text`, `comment`, `pageLabel`, `colorLabel`, `color`, `type`, `authorName`, `dateModified`, `tags`, `index`, `hasText`, `hasComment` and `showComment` (false when your entry format already prints the comment).
+
+Group by any property, here the page:
+
+```liquid
+{% assign pages = folder.annotations | group_by: "pageLabel" %}
+{% for page in pages %}
+### Page {{ page.name }}
+{% for annotation in page.items %}
+- {{ annotation.text }}
+{%- endfor %}
+{% endfor %}
+```
+
+Start every folder but the first on a new page in TeX:
+
+```liquid
+{% for folder in folders %}
+{% if forloop.first == false %}\newpage{% endif %}
+\section*{ {{ folder.path | tex }} }
+{% endfor %}
+```
+
+Walk nested folders with a partial that renders itself. `_folder.md.liquid`:
+
+```liquid
+{{ folder.name }} ({{ folder.count }})
+{% for sub in folder.folders %}{% render "_folder.md", folder: sub %}{% endfor %}
+```
+
+Use it with `{% render "_folder.md", folder: folder %}`. A rendered partial sees only what you pass to it.
+
+Two things to watch for: in Liquid an empty string counts as true, so test `hasComment` rather than `comment`; and in TeX keep a space between a TeX brace and a Liquid tag (`\section*{ {{ title | tex }} }`), and wrap TeX that itself contains `{%` or `{{` in `{% raw %}…{% endraw %}`. A faulty template stops the export with a message naming the template and the line.
+
 ## Preferences
 
 | Preference                                              | Default                      | What it does                                                                                                 |
@@ -70,7 +136,8 @@ The path separator `/` is reserved, so a folder name may not contain it. Names a
 | `syncSettings`                                          | `true`                       | Mirror these settings into a synced note so they follow your account                                         |
 | `useCustomSelectionColor` / `selectionColor`            | `false` / `#2ea8e5`          | Override the selected-row background with a custom highlight color                                           |
 | `templateId` / `includeSubfolders` / `includeUngrouped` | `markdown` / `true` / `true` | Export defaults                                                                                              |
-| `entryFormat`                                           | `{text} ({label}[: {page}])` | How each exported annotation is written, in every template                                                   |
+| `templatesFolder`                                       | empty                        | Folder with your own `.liquid` templates; set per computer, not synced                                       |
+| `entryFormat`                                           | `{text} ({label}[: {page}])` | How each exported annotation is written, by the `entry` filter                                               |
 | `labelFilterMode` / `labelFilter`                       | `off` / empty                | Export only, or all but, the listed colour labels                                                            |
 | `texPageBreak`                                          | `false`                      | TeX export starts each top-level group on a new page                                                         |
 | `texPreamble`                                           | Pandoc-style `Pre.tex`       | Everything before `\begin{document}` in a TeX export; `$title$` is substituted                               |
@@ -101,6 +168,7 @@ Three invariants hold everywhere by construction: every multi-annotation tag wri
 - [`zotero/make-it-red`](https://github.com/zotero/make-it-red) — official bootstrap structure
 - [`windingwind/zotero-plugin-template`](https://github.com/windingwind/zotero-plugin-template) — build tooling
 - [`windingwind/zotero-plugin-toolkit`](https://github.com/windingwind/zotero-plugin-toolkit) — item pane, menu and notifier helpers
+- [`harttle/liquidjs`](https://github.com/harttle/liquidjs) — the Liquid template engine
 - [`windingwind/zotero-actions-tags`](https://github.com/windingwind/zotero-actions-tags) — prior art for tag-driven annotation workflows
 
 ## License

@@ -6,9 +6,11 @@ import {
   getAddon,
   onMainWindowLoad,
   onMainWindowUnload,
+  onPrefsLoad,
   onRestoreFromPrefs,
   onShutdown,
   onStartup,
+  onTemplatesFolderCommand,
 } from "./hooks.js";
 
 const instance = {
@@ -17,7 +19,9 @@ const instance = {
     onShutdown,
     onMainWindowLoad,
     onMainWindowUnload,
+    onPrefsLoad,
     onRestoreFromPrefs,
+    onTemplatesFolderCommand,
   },
   getAddon,
 };

@@ -12,8 +12,8 @@ import {
   normalizeColorHex,
   resolveColorLabel,
 } from "./colorNames.js";
-import { formatEntry, formatShowsComment, passesLabelFilter } from "./entryFormat.js";
-import type { EscapeKind, LabelFilter } from "./entryFormat.js";
+import { formatShowsComment, passesLabelFilter } from "./entryFormat.js";
+import type { EntryValues, LabelFilter } from "./entryFormat.js";
 import { sortAnnotations } from "./sort.js";
 import { collectExistingPaths } from "./tree.js";
 import type { AnnotationRecord, FolderPath } from "./types.js";
@@ -36,8 +36,6 @@ export interface ExportAnnotation {
   /** `hasComment`, unless the entry format already prints the comment itself. */
   readonly showComment: boolean;
   readonly tags: readonly string[];
-  /** The annotation rendered through the user's entry format, escaped for the output. */
-  readonly entry: string;
 }
 
 /** One colour label's annotations inside a folder, for the "Group > Label" presets. */
@@ -60,6 +58,8 @@ export interface ExportFolder {
   /** This folder's own annotations split by colour label, in first-appearance order. */
   readonly labelGroups: readonly ExportLabelGroup[];
   readonly folders: readonly ExportFolder[];
+  /** Every folder below this one, parents before children, as one flat list. */
+  readonly descendants: readonly ExportFolder[];
   readonly hasAnnotations: boolean;
   readonly hasFolders: boolean;
   /** First among its siblings — lets a template put a separator between folders. */
@@ -91,8 +91,6 @@ export interface ExportOptions {
   readonly colorLabels?: Readonly<Record<string, string>>;
   /** One-line entry format (see `entryFormat.ts`); blank means the default. */
   readonly entryFormat?: string;
-  /** How placeholder values in `entry` are escaped for the output format. */
-  readonly entryEscape?: EscapeKind;
   /** Colour labels to keep or drop. */
   readonly labelFilter?: LabelFilter;
   /** Passed through to the template as `pageBreak`. */
@@ -101,8 +99,6 @@ export interface ExportOptions {
 
 interface EntrySettings {
   readonly colorLabels: Readonly<Record<string, string>>;
-  readonly format: string;
-  readonly escape: EscapeKind;
   readonly showsComment: boolean;
 }
 
@@ -126,22 +122,6 @@ function toExportAnnotation(
 ): ExportAnnotation {
   const colorLabel = resolveColorLabel(annotation.color, settings.colorLabels);
   const hasComment = annotation.comment.length > 0;
-  const entry = formatEntry(
-    settings.format,
-    {
-      text: annotation.text.length > 0 ? annotation.text : `(${annotation.type})`,
-      page: annotation.pageLabel,
-      label: colorLabel,
-      comment: annotation.comment,
-      type: annotation.type,
-      color: annotation.color,
-      author: annotation.authorName,
-      date: annotation.dateModified,
-      tags: annotation.tags.join(", "),
-      index: String(index),
-    },
-    settings.escape,
-  );
   return {
     id: annotation.id,
     index,
@@ -158,7 +138,32 @@ function toExportAnnotation(
     hasComment,
     showComment: hasComment && !settings.showsComment,
     tags: [...annotation.tags],
-    entry,
+  };
+}
+
+/** Whether a value handed to the `entry` filter is one of our annotations. */
+export function isExportAnnotation(value: unknown): value is ExportAnnotation {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "colorLabel" in value &&
+    "sortIndex" in value
+  );
+}
+
+/** What the entry format's placeholders stand for in one annotation, unescaped. */
+export function entryValues(annotation: ExportAnnotation): EntryValues {
+  return {
+    text: annotation.hasText ? annotation.text : `(${annotation.type})`,
+    page: annotation.pageLabel,
+    label: annotation.colorLabel,
+    comment: annotation.comment,
+    type: annotation.type,
+    color: annotation.color,
+    author: annotation.authorName,
+    date: annotation.dateModified,
+    tags: annotation.tags.join(", "),
+    index: String(annotation.index),
   };
 }
 
@@ -189,12 +194,9 @@ export function buildExportContext(
   options: ExportOptions,
 ): ExportContext {
   const colorLabels = options.colorLabels ?? {};
-  const format = options.entryFormat ?? "";
   const settings: EntrySettings = {
     colorLabels,
-    format,
-    escape: options.entryEscape ?? "none",
-    showsComment: formatShowsComment(format),
+    showsComment: formatShowsComment(options.entryFormat ?? ""),
   };
   const membership = new Map<string, AnnotationRecord[]>();
   const ungroupedRecords: AnnotationRecord[] = [];
@@ -277,6 +279,7 @@ export function buildExportContext(
       annotations: exported,
       labelGroups: byLabel(exported),
       folders: children,
+      descendants: children.flatMap((child) => [child, ...child.descendants]),
       hasAnnotations: own.length > 0,
       hasFolders: children.length > 0,
       isFirst: position === 0,

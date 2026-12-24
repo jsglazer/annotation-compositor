@@ -5,7 +5,8 @@
  * path is `<Zotero data directory>/annotation-compositor/snapshots/...`, built
  * here and nowhere else. Nothing is written to the extension directory, which
  * Zotero replaces on plugin update. The only other file writes in the codebase
- * are exports to a path the user chose in the file picker.
+ * are exports to a path the user chose in the file picker, and new templates in
+ * the folder the user picked in Settings (`templatesFolder.ts`).
  */
 
 import { scopeSegment } from "../core/itemScope.js";
