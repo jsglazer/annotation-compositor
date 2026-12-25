@@ -17,7 +17,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "prettier --write . && eslint .",
+    "lint": "prettier --check . && eslint .",
+    "format": "prettier --write .",
     "release": "zotero-plugin release"
   },
   "repository": {

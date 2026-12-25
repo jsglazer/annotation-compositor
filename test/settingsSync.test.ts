@@ -6,7 +6,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PAYLOAD_VERSION, encodeSettingsNote } from "../src/core/settingsNote.js";
 import { PREF_KEYS, getSyncPendingSince } from "../src/modules/prefs.js";
-import { QUIT_TOPIC, SETTINGS_NOTE_TAG, SettingsSync } from "../src/modules/settingsSync.js";
+import {
+  QUIT_TOPIC,
+  SETTINGS_NOTE_TAG,
+  SettingsSync,
+} from "../src/modules/settingsSync.js";
 import { installZotero } from "./zoteroMock.js";
 import type { ZoteroHandles } from "./zoteroMock.js";
 
